@@ -1,0 +1,25 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing & type checkers
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Generated runtime logs (JSONL audit output)
+*.jsonl
+logs/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
