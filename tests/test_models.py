@@ -1,0 +1,622 @@
+from dataclasses import FrozenInstanceError
+from decimal import Decimal
+import pytest
+
+from models import (
+    DECIMAL,
+    INTEGER,
+    STRING,
+    Action,
+    CustomType,
+    CustomValue,
+    ListType,
+    Literal,
+    LogEntry,
+    Max,
+    MaxQuantity,
+    Min,
+    MinQuantity,
+    ObjectId,
+    Parameter,
+    Predicate,
+    ProcessTemplate,
+    ServiceMessage,
+    State,
+    Transition,
+    User,
+    Value,
+)
+
+
+# --- 1. Примитивные значения и рантайм-валидация ---
+
+
+class TestPrimitiveValues:
+    @pytest.mark.parametrize("raw", [0, -1, 42, -10**18, 10**30])
+    def test_integer_valid(self, raw):
+        v = Value(INTEGER, raw)
+        assert v.type is INTEGER
+        assert v.value == raw
+
+    @pytest.mark.parametrize("bad", [True, False, 1.0, Decimal("1"), "1", None, (), []])
+    def test_integer_rejects_invalid_and_bool(self, bad):
+        with pytest.raises(TypeError):
+            Value(INTEGER, bad)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("raw", [Decimal("0"), Decimal("-0.0001"), Decimal("999999.99")])
+    def test_decimal_valid(self, raw):
+        v = Value(DECIMAL, raw)
+        assert v.type is DECIMAL
+        assert v.value == raw
+
+    @pytest.mark.parametrize("bad", [0, 1, 1.5, True, False, "1.5", None])
+    def test_decimal_rejects_non_decimal(self, bad):
+        with pytest.raises(TypeError):
+            Value(DECIMAL, bad)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "non_finite",
+        [Decimal("NaN"), Decimal("-NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")],
+    )
+    def test_decimal_rejects_nan_and_infinity(self, non_finite):
+        with pytest.raises(ValueError):
+            Value(DECIMAL, non_finite)
+
+    @pytest.mark.parametrize("raw", ["", " ", "АБВГ.123456.001", "line1\nline2"])
+    def test_string_valid_including_empty(self, raw):
+        v = Value(STRING, raw)
+        assert v.value == raw
+
+    @pytest.mark.parametrize("bad", [123, None, True, b"bytes", ["a"]])
+    def test_string_rejects_non_str(self, bad):
+        with pytest.raises(TypeError):
+            Value(STRING, bad)  # type: ignore[arg-type]
+
+    def test_custom_type_cannot_use_plain_value(self):
+        t = CustomType("item", "Изделие")
+        with pytest.raises(TypeError):
+            Value(t, {})
+
+    def test_value_is_immutable(self):
+        v = Value(INTEGER, 10)
+        with pytest.raises(FrozenInstanceError):
+            v.value = 20  # type: ignore[misc]
+
+
+# --- 2. Списки (ListType), вложенность и ковариантность ---
+
+
+class TestListValues:
+    def test_primitive_list_valid_and_empty(self):
+        lt = ListType(INTEGER)
+        empty = Value(lt, ())
+        filled = Value(lt, (Value(INTEGER, 1), Value(INTEGER, 2)))
+        assert empty.value == ()
+        assert len(filled.value) == 2
+
+    def test_list_rejects_mutable_list_unwrapped_and_mixed_elements(self):
+        lt = ListType(INTEGER)
+        with pytest.raises(TypeError):
+            Value(lt, [Value(INTEGER, 1)])  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Value(lt, (1, 2))  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Value(lt, (Value(INTEGER, 1), Value(STRING, "2")))  # type: ignore[arg-type]
+
+    def test_nested_list_type(self):
+        inner_t = ListType(INTEGER)
+        outer_t = ListType(inner_t)
+        matrix = Value(
+            outer_t,
+            (
+                Value(inner_t, (Value(INTEGER, 1), Value(INTEGER, 2))),
+                Value(inner_t, ()),
+            ),
+        )
+        assert len(matrix.value) == 2
+
+    def test_list_covariance_and_contravariance_rejection(self):
+        grand = CustomType("grand", "База")
+        parent = CustomType("parent", "Средний", parent=grand)
+        child = CustomType("child", "Лист", parent=parent)
+        unrelated = CustomType("other", "Чужой")
+
+        holder = CustomType("holder", "Контейнер", [Parameter("items", "Элементы", ListType(parent))])
+
+        g_val = CustomValue(ObjectId("g-1"), grand)
+        p_val = CustomValue(ObjectId("p-1"), parent)
+        c_val = CustomValue(ObjectId("c-1"), child)
+        u_val = CustomValue(ObjectId("u-1"), unrelated)
+
+        h1 = CustomValue(ObjectId("h-1"), holder, {"items": Value(ListType(parent), (p_val, c_val))})
+        assert h1.value["items"].value == (p_val, c_val)
+
+        h2 = CustomValue(ObjectId("h-2"), holder, {"items": Value(ListType(child), (c_val,))})
+        h3 = CustomValue(ObjectId("h-3"), holder, {"items": Value(ListType(child), ())})
+        assert h2.value["items"].value == (c_val,)
+        assert h3.value["items"].value == ()
+
+        with pytest.raises(TypeError):
+            Value(ListType(parent), (g_val,))
+        with pytest.raises(TypeError):
+            Value(ListType(parent), (c_val, u_val))
+        with pytest.raises(TypeError):
+            CustomValue(ObjectId("h-bad-1"), holder, {"items": Value(ListType(grand), ())})
+        with pytest.raises(TypeError):
+            CustomValue(ObjectId("h-bad-2"), holder, {"items": Value(ListType(grand), (c_val,))})
+
+
+# --- 3. Ограничения (Constraints) ---
+
+
+class TestConstraints:
+    @pytest.mark.parametrize("cls", [Min, Max])
+    @pytest.mark.parametrize("bad", [True, False, 1.5, "10", None])
+    def test_numeric_bounds_reject_bad_types(self, cls, bad):
+        with pytest.raises(TypeError):
+            cls(bad)
+
+    @pytest.mark.parametrize("cls", [Min, Max])
+    @pytest.mark.parametrize(
+        "non_finite",
+        [Decimal("NaN"), Decimal("-NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")],
+    )
+    def test_numeric_bounds_reject_non_finite_decimal(self, cls, non_finite):
+        with pytest.raises(ValueError):
+            cls(non_finite)
+
+    @pytest.mark.parametrize(
+        ("constraint", "value", "expected"),
+        [
+            (Min(10), 9, False),
+            (Min(10), 10, True),
+            (Min(10), 11, True),
+            (Min(10), Decimal("9.9999"), False),
+            (Min(10), Decimal("10.00"), True),
+            (Min(Decimal("1.5")), 1, False),
+            (Min(Decimal("1.5")), 2, True),
+            (Min(Decimal("1.5")), Decimal("1.5"), True),
+            (Min(-5), -6, False),
+            (Min(-5), -5, True),
+            (Max(10), 9, True),
+            (Max(10), 10, True),
+            (Max(10), 11, False),
+            (Max(10), Decimal("10.0"), True),
+            (Max(10), Decimal("10.0001"), False),
+            (Max(Decimal("1.5")), 1, True),
+            (Max(Decimal("1.5")), 2, False),
+            (Max(Decimal("-2.5")), Decimal("-2.5"), True),
+            (Max(Decimal("-2.5")), Decimal("-2.4"), False),
+        ],
+    )
+    def test_min_max_inclusive_and_mixed_int_decimal(self, constraint, value, expected):
+        assert constraint.check(value) is expected
+
+    @pytest.mark.parametrize("cls", [MinQuantity, MaxQuantity])
+    @pytest.mark.parametrize("bad", [-1, -100, True, False, 1.0, Decimal("1"), "1", None])
+    def test_quantity_bounds_reject_invalid(self, cls, bad):
+        with pytest.raises(ValueError):
+            cls(bad)
+
+    @pytest.mark.parametrize(
+        ("constraint", "items", "expected"),
+        [
+            (MinQuantity(0), (), True),
+            (MinQuantity(2), (), False),
+            (MinQuantity(2), (1,), False),
+            (MinQuantity(2), (1, 2), True),
+            (MinQuantity(2), (1, 2, 3), True),
+            (MaxQuantity(0), (), True),
+            (MaxQuantity(0), (1,), False),
+            (MaxQuantity(2), (), True),
+            (MaxQuantity(2), (1, 2), True),
+            (MaxQuantity(2), (1, 2, 3), False),
+        ],
+    )
+    def test_quantity_boundaries(self, constraint, items, expected):
+        assert constraint.check(items) is expected
+
+    def test_supports_matrix(self):
+        custom = CustomType("c", "Класс")
+        lst = ListType(custom)
+
+        for num_c in (Min(0), Max(10)):
+            assert num_c.supports(INTEGER) is True
+            assert num_c.supports(DECIMAL) is True
+            assert num_c.supports(STRING) is False
+            assert num_c.supports(lst) is False
+            assert num_c.supports(custom) is False
+
+        for qty_c in (MinQuantity(1), MaxQuantity(5)):
+            assert qty_c.supports(lst) is True
+            assert qty_c.supports(ListType(INTEGER)) is True
+            assert qty_c.supports(INTEGER) is False
+            assert qty_c.supports(DECIMAL) is False
+            assert qty_c.supports(STRING) is False
+            assert qty_c.supports(custom) is False
+
+
+# --- 4. Параметры ---
+
+
+class TestParameters:
+    def test_constraints_copied_to_immutable_tuple(self):
+        raw_constraints = [Min(1), Max(10)]
+        p = Parameter("sheets", "Листы", INTEGER, constraints=raw_constraints)  # type: ignore[arg-type]
+        raw_constraints.clear()
+        assert p.constraints == (Min(1), Max(10))
+
+    @pytest.mark.parametrize(
+        ("param_type", "constraint"),
+        [
+            (STRING, Min(1)),
+            (STRING, Max(10)),
+            (STRING, MinQuantity(1)),
+            (INTEGER, MinQuantity(1)),
+            (DECIMAL, MaxQuantity(5)),
+            (ListType(INTEGER), Min(1)),
+            (ListType(INTEGER), Max(10)),
+        ],
+    )
+    def test_incompatible_constraint_rejected(self, param_type, constraint):
+        with pytest.raises(TypeError):
+            Parameter("p", "Параметр", param_type, constraints=(constraint,))
+
+    @pytest.mark.parametrize(
+        ("param_type", "constraints"),
+        [
+            (INTEGER, (Min(10), Max(5))),
+            (DECIMAL, (Min(Decimal("2.5")), Max(Decimal("2.4")))),
+            (INTEGER, (Min(1), Min(10), Max(5))),
+            (ListType(INTEGER), (MinQuantity(3), MaxQuantity(1))),
+        ],
+    )
+    def test_contradictory_bounds_rejected(self, param_type, constraints):
+        with pytest.raises(ValueError):
+            Parameter("p", "Параметр", param_type, constraints=constraints)
+
+    def test_incompatible_defaults_rejected(self):
+        base = CustomType("base", "База")
+        sub = CustomType("sub", "Подкласс", parent=base)
+        base_obj = CustomValue(ObjectId("b-1"), base)
+
+        with pytest.raises(TypeError):
+            Parameter("i", "Int", INTEGER, default=Value(DECIMAL, Decimal("1")))  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Parameter("d", "Dec", DECIMAL, default=Value(INTEGER, 1))  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            Parameter("ref", "Ref", sub, default=base_obj)
+        with pytest.raises(TypeError):
+            Parameter("lst", "Lst", ListType(sub), default=Value(ListType(base), ()))
+
+    def test_subtype_default_allowed(self):
+        base = CustomType("base", "База")
+        sub = CustomType("sub", "Подкласс", parent=base)
+        sub_obj = CustomValue(ObjectId("s-1"), sub)
+
+        p = Parameter("ref", "Ссылка", base, default=sub_obj)
+        assert p.default == sub_obj
+
+    def test_default_out_of_range_is_allowed_at_load_time(self):
+        p = Parameter(
+            "sheets",
+            "Листы",
+            INTEGER,
+            default=Value(INTEGER, 999),
+            constraints=(Min(1), Max(20)),
+        )
+        assert p.default == Value(INTEGER, 999)
+
+
+# --- 5. Пользовательские типы и наследование ---
+
+
+class TestCustomTypeInheritance:
+    def test_type_equality_and_hashing(self):
+        t1_a = CustomType("order", "Заказ")
+        t1_b = CustomType("order", "Заказ (копия)")
+        t2 = CustomType("company", "Компания")
+
+        assert t1_a == t1_b
+        assert hash(t1_a) == hash(t1_b)
+        assert t1_a != t2
+        assert INTEGER != STRING
+        assert ListType(INTEGER) == ListType(INTEGER)
+        assert ListType(INTEGER) != ListType(STRING)
+
+    def test_multilevel_inheritance_and_is_a(self):
+        root = CustomType("root", "Корень", [Parameter("a", "A", INTEGER)])
+        mid = CustomType("mid", "Середина", [Parameter("b", "B", STRING)], parent=root)
+        leaf = CustomType("leaf", "Лист", [Parameter("c", "C", DECIMAL)], parent=mid)
+        sibling = CustomType("sibling", "Сосед", parent=root)
+
+        assert leaf.is_a(leaf)
+        assert leaf.is_a(mid)
+        assert leaf.is_a(root)
+        assert not leaf.is_a(sibling)
+        assert not root.is_a(leaf)
+        assert not mid.is_a(leaf)
+        assert set(leaf.parameters.keys()) == {"a", "b", "c"}
+        assert set(leaf.declared_parameters.keys()) == {"c"}
+
+    @pytest.mark.parametrize("bad_parent", [INTEGER, DECIMAL, STRING, ListType(INTEGER), "root"])
+    def test_parent_must_be_custom_type(self, bad_parent):
+        with pytest.raises(TypeError):
+            CustomType("bad", "Плохой", parent=bad_parent)  # type: ignore[arg-type]
+
+    def test_duplicate_parameter_in_same_type_rejected(self):
+        with pytest.raises(ValueError):
+            CustomType(
+                "dup",
+                "Дубли",
+                [Parameter("x", "X1", INTEGER), Parameter("x", "X2", INTEGER)],
+            )
+
+    def test_override_replaces_entire_parameter_without_mutating_parent(self):
+        parent = CustomType(
+            "design_doc",
+            "КД",
+            [
+                Parameter(
+                    "sheets",
+                    "Листы",
+                    INTEGER,
+                    default=Value(INTEGER, 1),
+                    constraints=(Min(1), Max(50)),
+                )
+            ],
+        )
+        child = CustomType(
+            "drawing",
+            "Чертёж",
+            [Parameter("sheets", "Листы чертежа", INTEGER, default=None, constraints=())],
+            parent=parent,
+        )
+
+        assert child.parameters["sheets"].default is None
+        assert child.parameters["sheets"].constraints == ()
+        assert child.parameters["sheets"].title == "Листы чертежа"
+
+        assert parent.parameters["sheets"].default == Value(INTEGER, 1)
+        assert parent.parameters["sheets"].constraints == (Min(1), Max(50))
+
+    def test_override_changing_type_rejected_including_subtypes(self):
+        item = CustomType("item", "Изделие")
+        sub_item = CustomType("sub_item", "Подизделие", parent=item)
+
+        base = CustomType(
+            "base",
+            "База",
+            [
+                Parameter("num", "Число", INTEGER),
+                Parameter("ref", "Ссылка", item),
+                Parameter("items", "Состав", ListType(item)),
+            ],
+        )
+
+        with pytest.raises(TypeError):
+            CustomType("c1", "C1", [Parameter("num", "Число", DECIMAL)], parent=base)
+        with pytest.raises(TypeError):
+            CustomType("c2", "C2", [Parameter("ref", "Ссылка", sub_item)], parent=base)
+        with pytest.raises(TypeError):
+            CustomType("c3", "C3", [Parameter("items", "Состав", ListType(sub_item))], parent=base)
+
+    def test_type_parameter_maps_are_immutable(self):
+        t = CustomType("t", "T", [Parameter("a", "A", INTEGER)])
+        with pytest.raises(TypeError):
+            t.parameters["b"] = Parameter("b", "B", INTEGER)  # type: ignore[index]
+        with pytest.raises(TypeError):
+            t.declared_parameters["b"] = Parameter("b", "B", INTEGER)  # type: ignore[index]
+
+
+# --- 6. Объекты предметной области (CustomValue) ---
+
+
+class TestCustomValue:
+    def test_unknown_parameter_rejected_even_when_none(self):
+        t = CustomType("order", "Заказ", [Parameter("amount", "Сумма", DECIMAL)])
+        with pytest.raises(KeyError):
+            CustomValue(ObjectId("o-1"), t, values={"ghost": Value(INTEGER, 1)})
+        with pytest.raises(KeyError):
+            CustomValue(ObjectId("o-2"), t, values={"ghost": None})
+
+    def test_default_vs_explicit_none_vs_empty_string_and_zero(self):
+        default_tags = Value(ListType(STRING), (Value(STRING, "draft"),))
+        t = CustomType(
+            "doc",
+            "Документ",
+            [
+                Parameter("code", "Код", STRING, default=Value(STRING, "DEF")),
+                Parameter("count", "Счётчик", INTEGER, default=Value(INTEGER, 5)),
+                Parameter("note", "Заметка", STRING),
+                Parameter("tags", "Теги", ListType(STRING), default=default_tags),
+                Parameter("extra_tags", "Доп. теги", ListType(STRING)),
+            ],
+        )
+
+        # Пропущенные поля берут default
+        o_def = CustomValue(ObjectId("o-def"), t)
+        assert o_def.value["code"] == Value(STRING, "DEF")
+        assert o_def.value["count"] == Value(INTEGER, 5)
+        assert "note" not in o_def.value
+        assert o_def.value["tags"] == default_tags
+        assert o_def.value["extra_tags"] == Value(ListType(STRING), ())
+
+        # Явный None отменяет default у скаляра, а состав сводит к ()
+        o_none = CustomValue(
+            ObjectId("o-none"),
+            t,
+            values={"code": None, "count": None, "tags": None},
+        )
+        assert "code" not in o_none.value
+        assert "count" not in o_none.value
+        assert o_none.value["tags"] == Value(ListType(STRING), ())
+
+        # Пустая строка и ноль — валидные заданные значения, не None
+        o_falsy = CustomValue(
+            ObjectId("o-falsy"),
+            t,
+            values={"code": Value(STRING, ""), "count": Value(INTEGER, 0)},
+        )
+        assert o_falsy.value["code"] == Value(STRING, "")
+        assert o_falsy.value["count"] == Value(INTEGER, 0)
+
+    def test_single_custom_object_slot_accepts_subtype_rejects_supertype(self):
+        item = CustomType("item", "Изделие")
+        special = CustomType("special", "Специзделие", parent=item)
+        other = CustomType("other", "Другое")
+        line = CustomType("line", "Позиция", [Parameter("target", "Объект", item)])
+
+        item_v = CustomValue(ObjectId("i-1"), item)
+        spec_v = CustomValue(ObjectId("s-1"), special)
+        other_v = CustomValue(ObjectId("o-1"), other)
+
+        assert CustomValue(ObjectId("l-1"), line, {"target": item_v}).value["target"] == item_v
+        assert CustomValue(ObjectId("l-2"), line, {"target": spec_v}).value["target"] == spec_v
+
+        with pytest.raises(TypeError):
+            CustomValue(ObjectId("l-3"), line, {"target": other_v})
+        with pytest.raises(TypeError):
+            CustomValue(ObjectId("l-4"), line, {"target": Value(STRING, "i-1")})
+
+    def test_out_of_range_object_loads_and_fails_constraints_check(self):
+        gear = CustomType("gear", "Шестерня", [Parameter("teeth", "Зубья", INTEGER, constraints=(Min(10), Max(200)))])
+        gearbox = CustomType(
+            "gearbox",
+            "Редуктор",
+            [Parameter("gears", "Шестерни", ListType(gear), constraints=(MinQuantity(2), MaxQuantity(6)))],
+        )
+
+        g_small = CustomValue(ObjectId("gear-bad"), gear, {"teeth": Value(INTEGER, 5)})
+        gb_incomplete = CustomValue(
+            ObjectId("gb-bad"),
+            gearbox,
+            {"gears": Value(ListType(gear), (g_small,))},
+        )
+
+        teeth_val = g_small.value["teeth"].value
+        assert not all(c.check(teeth_val) for c in gear.parameters["teeth"].constraints)
+
+        gears_val = gb_incomplete.value["gears"].value
+        assert not all(c.check(gears_val) for c in gearbox.parameters["gears"].constraints)
+
+    def test_deep_composition_and_repr_no_crash(self):
+        gear = CustomType("gear", "Шестерня", [Parameter("teeth", "Зубья", INTEGER)])
+        gearbox = CustomType("gearbox", "Редуктор", [Parameter("gears", "Шестерни", ListType(gear))])
+        drawing = CustomType("drawing", "Чертёж", [Parameter("gearboxes", "Редукторы", ListType(gearbox))])
+
+        g1 = CustomValue(ObjectId("g-1"), gear, {"teeth": Value(INTEGER, 20)})
+        gb1 = CustomValue(ObjectId("gb-1"), gearbox, {"gears": Value(ListType(gear), (g1,))})
+        drw = CustomValue(ObjectId("drw-1"), drawing, {"gearboxes": Value(ListType(gearbox), (gb1,))})
+
+        nested_teeth = drw.value["gearboxes"].value[0].value["gears"].value[0].value["teeth"]
+        assert nested_teeth == Value(INTEGER, 20)
+        assert "drw-1" in repr(drw)
+
+    def test_immutability_and_defensive_copies(self):
+        t = CustomType("order", "Заказ", [Parameter("amount", "Сумма", DECIMAL)])
+        raw_values = {"amount": Value(DECIMAL, Decimal("100"))}
+        raw_targets = [ObjectId("company-1")]
+        raw_links = {"customer": raw_targets}
+
+        obj = CustomValue(ObjectId("order-1"), t, values=raw_values, links=raw_links)
+
+        raw_values["amount"] = Value(DECIMAL, Decimal("999999"))
+        raw_targets.append(ObjectId("company-2"))
+        raw_links["extra"] = [ObjectId("x-1")]
+
+        assert obj.value["amount"] == Value(DECIMAL, Decimal("100"))
+        assert obj.links["customer"] == (ObjectId("company-1"),)
+        assert "extra" not in obj.links
+
+        with pytest.raises(TypeError):
+            obj.value["amount"] = Value(DECIMAL, Decimal("0"))  # type: ignore[index]
+        with pytest.raises(TypeError):
+            obj.links["customer"] = ()  # type: ignore[index]
+        with pytest.raises(FrozenInstanceError):
+            obj.id = ObjectId("order-2")  # type: ignore[misc]
+
+    def test_identity_equality_hashing_and_non_custom_comparison(self):
+        t1 = CustomType("t1", "T1", [Parameter("x", "X", INTEGER)])
+        t2 = CustomType("t2", "T2")
+
+        a1 = CustomValue(ObjectId("same-id"), t1, {"x": Value(INTEGER, 1)})
+        a2 = CustomValue(ObjectId("same-id"), t1, {"x": Value(INTEGER, 2)})
+        a3 = CustomValue(ObjectId("same-id"), t2)
+        b = CustomValue(ObjectId("other-id"), t1, {"x": Value(INTEGER, 1)})
+
+        assert a1 == a2
+        assert hash(a1) == hash(a2)
+        assert a1 != a3  # другой класс при том же id
+        assert a1 != b
+        assert len({a1, a2, a3, b}) == 3
+
+        assert (a1 == "same-id") is False
+        assert (a1 == None) is False  # noqa: E711
+        assert (a1 == Value(STRING, "same-id")) is False
+
+    def test_links_order_empty_and_mutual_references(self):
+        order_t = CustomType("order", "Заказ")
+        company_t = CustomType("company", "Фирма")
+
+        order = CustomValue(
+            ObjectId("order-1"),
+            order_t,
+            links={
+                "reviewers": [ObjectId("u-2"), ObjectId("u-1")],
+                "customer": [ObjectId("c-1")],
+                "watchers": [],
+            },
+        )
+        company = CustomValue(
+            ObjectId("c-1"),
+            company_t,
+            links={"orders": [ObjectId("order-1")]},
+        )
+
+        assert order.links["reviewers"] == (ObjectId("u-2"), ObjectId("u-1"))
+        assert order.links["watchers"] == ()
+        assert company.links["orders"] == (ObjectId("order-1"),)
+
+
+# --- 7. Модели процессов, сервиса и лога ---
+
+
+class TestProcessAndServiceModels:
+    def test_service_and_process_models_are_frozen(self):
+        order_t = CustomType("order", "Заказ")
+        s_draft = State("draft", "Черновик", is_initial=True, roles=frozenset({"manager"}))
+        s_done = State("done", "Готов", is_final=True)
+        act = Action("approve", "Утвердить")
+        p1 = Predicate("p1", "class", target_class=order_t)
+        p2 = Predicate("p2", "class", target_class=CustomType("other", "Другой"))
+        assert p1 != p2
+
+        tr = Transition(s_draft, s_done, action=act, condition=[[Literal(p1)]])  # type: ignore[arg-type]
+        tpl = ProcessTemplate(
+            "tpl-1",
+            "Процесс",
+            order_t,
+            s_draft,
+            create_roles={"manager"},  # type: ignore[arg-type]
+            actions={"approve": act},
+            predicates={"p1": p1},
+            states={"draft": s_draft, "done": s_done},
+            transitions=[tr],  # type: ignore[arg-type]
+        )
+        assert isinstance(tpl.transitions, tuple)
+        assert isinstance(tpl.transitions[0].condition, tuple)
+        with pytest.raises(TypeError):
+            tpl.states["new"] = s_done  # type: ignore[index]
+
+        user = User("u-1", "Иван", roles={"manager"})  # type: ignore[arg-type]
+        assert isinstance(user.roles, frozenset)
+
+        msg = ServiceMessage("command", {"user_id": "u-1"})
+        with pytest.raises(TypeError):
+            msg.payload["user_id"] = "u-2"  # type: ignore[index]
+
+        entry = LogEntry("log-1", "command", "accepted", command={"type": "start"})
+        assert entry.command is not None
+        with pytest.raises(TypeError):
+            entry.command["type"] = "hack"  # type: ignore[index]
