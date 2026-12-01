@@ -121,12 +121,16 @@ instances: dict[ObjectId, ProcessInstance]   # ключ = object.id
 
 ```
 
+В 3-1-1 приёмщик передаёт разобранный `Command` методу `ProcessEngine.execute(command)` и получает `LogEntry`.
+Для конструктора движка достаточно `config.objects`, `config.users` и `config.templates` из `ParsedConfig`.
+Приёмщик может записать возвращённый результат сам или передать движку журнал через `audit=JsonLinesLog(path)`, чтобы результат записывался внутри `execute`.
+
 ### 4.3. Условия ДНФ и вычисление предикатов (`conditions.py`)
 
 * Тип условия в `Transition.condition`: `ConditionDNF = tuple[tuple[Literal, ...], ...]` (внешний `tuple` — `OR`, внутренний `tuple` — `AND`, пустой кортеж `()` — безусловный переход `Always`).
-* Единая точка вызова: `ConditionEvaluator.evaluate(dnf: ConditionDNF, obj: CustomValue, ctx: EvalContext) -> bool`.
+* В 3-1-1 вычислитель получает условие и объект через `ConditionEvaluator.evaluate(dnf, obj)`. Контекст экземпляров потребуется для предикатов связанных процессов в 3-1-2.
 * **Предикат параметра (`kind="param"`):**
-* Путь `path` (например, `"total_amount"` или `"gearboxes.gears.teeth"`) разрешается по `obj.value[key]`.
+* Путь `path` обозначает параметр самого объекта (`"total_amount"`) или параметр объекта на один уровень ниже (`"items.quantity"`). Для списка требуется `aggregate`, а для одиночной ссылки используется прямой доступ.
 * Если параметр не задан (ключ отсутствует в `obj.value`) → любой предикат возвращает `False`, отрицание `Literal(..., negated=True)` даёт `True`.
 * Оператор `filled`: для скаляра `True` при наличии ключа в `obj.value` (`""` и `0` дают `True`); для `ListType` — `len(val.value) > 0`.
 * Оператор `in_range`: проверяет `all(c.check(raw_val) for c in param.constraints)`, где `param` берётся из конечного `CustomType` по пути `path`.
