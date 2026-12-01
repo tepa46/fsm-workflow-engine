@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
 import operator
 
-from models import ConditionDNF, CustomType, CustomValue, ListType, Predicate
+from ..models import ConditionDNF, CustomType, CustomValue, ListType, Predicate
 
 _COMPARISONS = {
     "=": operator.eq,

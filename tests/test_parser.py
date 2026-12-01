@@ -3,7 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 import pytest
 
-from models import (
+from fsm_workflow_engine.models import (
     DECIMAL,
     INTEGER,
     STRING,
@@ -17,7 +17,7 @@ from models import (
     ObjectId,
     Value,
 )
-from parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
+from fsm_workflow_engine.parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
 
 
 def _base_config() -> dict:

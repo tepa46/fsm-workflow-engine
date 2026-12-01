@@ -2,8 +2,8 @@ from decimal import Decimal
 
 import pytest
 
-from conditions import ConditionEvaluator
-from models import (
+from fsm_workflow_engine.engine import ConditionEvaluator
+from fsm_workflow_engine.models import (
     DECIMAL,
     INTEGER,
     STRING,

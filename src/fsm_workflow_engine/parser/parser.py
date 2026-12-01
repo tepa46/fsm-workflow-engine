@@ -1,3 +1,5 @@
+"""Загрузка и разбор YAML-конфигурации процессов."""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -9,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from models import (
+from ..models import (
     DECIMAL,
     INTEGER,
     STRING,

@@ -1,3 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fsm-workflow-engine"
+version = "0.1.0"
+description = "Configurable finite-state workflows over domain objects"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "PyYAML>=6",
+    "textual",
+]
+
+[project.scripts]
+fsm-workflow = "fsm_workflow_engine.cli:main"
+fsm-workflow-tui = "fsm_workflow_engine.ui:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.pytest.ini_options]
-pythonpath = [".", "ui", "api", "engine"]
 testpaths = ["tests"]

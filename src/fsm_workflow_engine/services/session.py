@@ -7,19 +7,16 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from audit import AuditLog, JsonLinesLog, MemoryLog
-from conditions import ConditionEvaluator
-from importlib.util import module_from_spec, spec_from_file_location
-
-_engine_spec = spec_from_file_location("_fsm_engine_module", Path(__file__).with_name("engine.py"))
-if _engine_spec is None or _engine_spec.loader is None:
-    raise ImportError("Cannot load engine.py")
-_engine_mod = module_from_spec(_engine_spec)
-_engine_spec.loader.exec_module(_engine_mod)
-ProcessEngine = _engine_mod.ProcessEngine
-from models import (
+from ..audit import AuditLog, JsonLinesLog, MemoryLog
+from ..engine import (
+    ConditionEvaluator,
+    ProcessEngine,
+    ProcessService,
+    RunActionCommand,
+    StartProcessCommand,
+)
+from ..models import (
     Action,
-    Command,
     CustomValue,
     ListType,
     LogEntry,
@@ -31,11 +28,11 @@ from models import (
     User,
     Value,
 )
-from parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
+from ..parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
 
 
 class _CompositeAuditLog:
-    """Пишет записи аудита сразу в несколько приёмников (например, MemoryLog + JsonLinesLog)."""
+    """Записывает результат в несколько журналов."""
 
     def __init__(self, sinks: list[AuditLog]) -> None:
         self._sinks = sinks
@@ -90,6 +87,7 @@ class WorkflowSession:
         self._config_path = Path(config_path) if config_path is not None else None
         self._audit_log_path = Path(audit_log_path) if audit_log_path is not None else None
         self._evaluator = evaluator if evaluator is not None else ConditionEvaluator()
+
         self.apply_config(config)
 
     @classmethod
@@ -148,17 +146,18 @@ class WorkflowSession:
         with self._lock:
             self._config = config
             self._memory_log = MemoryLog()
-            sinks: list[AuditLog] = [self._memory_log]
+            logger: AuditLog = self._memory_log
+
             if self._audit_log_path is not None:
-                sinks.append(JsonLinesLog(self._audit_log_path))
-            self._audit: AuditLog = sinks[0] if len(sinks) == 1 else _CompositeAuditLog(sinks)
+                logger = _CompositeAuditLog([JsonLinesLog(self._audit_log_path), self._memory_log])
+
             self._engine = ProcessEngine(
                 objects=self._config.objects,
                 users=self._config.users,
                 templates=self._config.templates,
                 evaluator=self._evaluator,
-                audit=self._audit,
             )
+            self._process_service = ProcessService(logger=logger)
 
     def reset(self) -> None:
         """Сбрасывает все запущенные экземпляры процессов и журнал в памяти."""
@@ -177,18 +176,28 @@ class WorkflowSession:
 
     def start_process(self, user_id: str, object_id: str | ObjectId) -> LogEntry:
         with self._lock:
-            cmd = Command(type="start", user_id=user_id, object_id=ObjectId(str(object_id)))
-            return self._engine.execute(cmd)
+            command = StartProcessCommand(
+                receiver=self._engine,
+                user_id=user_id,
+                object_id=ObjectId(str(object_id)),
+            )
+
+            self._process_service.set_command(command)
+
+            return self._process_service.execute_command()
 
     def run_action(self, user_id: str, object_id: str | ObjectId, action_id: str) -> LogEntry:
         with self._lock:
-            cmd = Command(
-                type="action",
+            command = RunActionCommand(
+                receiver=self._engine,
                 user_id=user_id,
                 object_id=ObjectId(str(object_id)),
                 action_id=action_id,
             )
-            return self._engine.execute(cmd)
+
+            self._process_service.set_command(command)
+
+            return self._process_service.execute_command()
 
     def can_start(self, user_id: str, object_id: str | ObjectId) -> tuple[bool, str | None]:
         with self._lock:

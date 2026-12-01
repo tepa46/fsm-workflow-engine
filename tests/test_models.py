@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError
 from decimal import Decimal
 import pytest
 
-from models import (
+from fsm_workflow_engine.models import (
     DECIMAL,
     INTEGER,
     STRING,
@@ -583,6 +583,29 @@ class TestCustomValue:
 
 
 class TestProcessAndServiceModels:
+    def test_transition_lookup_returns_ordered_candidates_for_state_and_action(self):
+        order_type = CustomType("order", "Заказ")
+        draft = State("draft", "Черновик", is_initial=True)
+        review = State("review", "Проверка")
+        done = State("done", "Готово", is_final=True)
+        submit = Action("submit", "Передать")
+        cancel = Action("cancel", "Отменить")
+
+        to_review = Transition(draft, review, action=submit)
+        from_event = Transition(draft, review, on_event="customer_changed")
+        to_done = Transition(draft, done, action=submit)
+        from_review = Transition(review, done, action=submit)
+        cancelled = Transition(draft, done, action=cancel)
+        transitions = (to_review, from_event, to_done, from_review, cancelled)
+
+        template = ProcessTemplate("flow", "Процесс", order_type, draft, transitions=transitions)
+
+        assert template.transitions == transitions
+        assert template.transitions_for("draft", "submit") == (to_review, to_done)
+        assert template.transitions_for("review", "submit") == (from_review,)
+        assert template.transitions_for("draft", "cancel") == (cancelled,)
+        assert template.transitions_for("draft", "customer_changed") == ()
+
     def test_service_and_process_models_are_frozen(self):
         order_t = CustomType("order", "Заказ")
         s_draft = State("draft", "Черновик", is_initial=True, roles=frozenset({"manager"}))

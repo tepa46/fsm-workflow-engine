@@ -1,14 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path
 import sys
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-ENGINE_DIR = ROOT_DIR / "engine"
-for _p in (ROOT_DIR, ENGINE_DIR):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -17,9 +11,9 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Label, Log, Static
 
-from models import LogEntry, ObjectId
-from parser import ConfigParseError
-from session import ActionAvailability, ObjectSummary, WorkflowSession
+from ..models import LogEntry, ObjectId
+from ..parser import ConfigParseError
+from ..services import ActionAvailability, ObjectSummary, WorkflowSession
 
 # --- 1. Msg (события / команды цикла tea) ---
 
@@ -592,6 +586,6 @@ def run_tui(config_path: str | Path, *, audit_log_path: str | Path | None = None
     app.run()
 
 
-if __name__ == "__main__":
+def main() -> None:
     cfg_arg = sys.argv[1] if len(sys.argv) > 1 else "configs/sample_config.yaml"
     run_tui(cfg_arg)

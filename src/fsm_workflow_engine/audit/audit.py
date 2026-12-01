@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Protocol
 
-from models import LogEntry
+from ..models import LogEntry
 
 
 class AuditLog(Protocol):
