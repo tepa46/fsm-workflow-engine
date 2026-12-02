@@ -5,15 +5,9 @@ from dataclasses import replace
 from functools import partial
 from types import MappingProxyType
 
-from ..models import (
-    CustomValue,
-    ObjectId,
-    ProcessInstance,
-    ProcessTemplate,
-    Transition,
-    User,
-)
-from .conditions import ConditionEvaluator
+from ..evaluation import ConditionEvaluator
+from ..objects import CustomValue, ObjectId
+from .processes import ProcessInstance, ProcessTemplate, Transition, User
 from .results import AcceptedResult, ErrorResult, RejectedResult, OperationResult
 
 
@@ -149,7 +143,7 @@ class ProcessEngine:
         selected = None
 
         for transition in candidates:
-            if transition.condition and not self._evaluator.evaluate(transition.condition, instance.obj):
+            if not self._evaluator.evaluate(transition.condition, instance.obj):
                 continue
 
             if selected is not None:

@@ -1,3 +1,4 @@
+import operator
 from dataclasses import replace
 from decimal import Decimal
 from functools import partial
@@ -7,31 +8,40 @@ import pytest
 from fsm_workflow_engine.audit import MemoryLog
 from fsm_workflow_engine.engine import (
     AcceptedResult,
-    ConditionEvaluator,
+    Action,
     ErrorResult,
     ProcessEngine,
     ProcessService,
+    ProcessTemplate,
     RejectedResult,
     RunActionCommand,
     StartProcessCommand,
+    State,
+    Transition,
+    User,
 )
-from fsm_workflow_engine.models import (
-    DECIMAL,
-    INTEGER,
-    Action,
+from fsm_workflow_engine.evaluation import (
+    Always,
+    And,
+    CollectionPredicate,
+    Comparison,
+    ConditionEvaluator,
+    Filled,
+    Not,
+    Or,
+    ParameterPredicate,
+    SatisfiesConstraints,
+)
+from fsm_workflow_engine.objects import (
     CustomType,
     CustomValue,
+    DECIMAL,
+    INTEGER,
     ListType,
-    Literal,
     Max,
     Min,
     ObjectId,
     Parameter,
-    Predicate,
-    ProcessTemplate,
-    State,
-    Transition,
-    User,
     Value,
 )
 
@@ -88,24 +98,21 @@ def workflow():
         for action_id in ("finish", "agree", "correct", "execute")
     }
     predicates = {
-        pred.id: pred
-        for pred in (
-            Predicate("amount_in_range", "param", path="amount", operator="in_range"),
-            Predicate("item_quantities_valid", "param", path="items.quantity", operator="in_range", aggregate="all"),
-            Predicate("urgent", "param", path="urgent", operator="=", value=1),
-            Predicate("hold", "param", path="hold", operator="filled"),
-        )
+        "valid_amount": ParameterPredicate("amount", SatisfiesConstraints()),
+        "item_quantities_valid": CollectionPredicate("items", ParameterPredicate("quantity", SatisfiesConstraints()), all),
+        "urgent": ParameterPredicate("urgent", Comparison(operator.eq, 1)),
+        "hold": ParameterPredicate("hold", Filled()),
     }
-    condition = (
-        (Literal(predicates["amount_in_range"]), Literal(predicates["item_quantities_valid"])),
-        (Literal(predicates["urgent"]), Literal(predicates["hold"], negated=True)),
+    condition = Or(
+        And(predicates["valid_amount"], predicates["item_quantities_valid"]),
+        And(predicates["urgent"], Not(predicates["hold"])),
     )
     transitions = tuple(
         Transition(
             states[source],
             states[target],
             actions[action],
-            condition if source == "composition" else (),
+            condition if source == "composition" else Always(),
         )
         for source, action, target in (
             ("registration", "finish", "composition"),
@@ -352,7 +359,7 @@ def test_inherited_range_and_negated_alternative(workflow, audit, hold, expected
 
 def test_ambiguous_transition_preserves_state_and_last_action(workflow, audit):
     obj, template = workflow
-    duplicate = replace(template.transitions[1], to_state=template.states["delivery"], condition=())
+    duplicate = replace(template.transitions[1], to_state=template.states["delivery"], condition=Always())
     engine = make_engine((obj, replace(template, transitions=(*template.transitions, duplicate))))
     enter_composition(engine, audit)
 
@@ -365,14 +372,14 @@ def test_ambiguous_transition_preserves_state_and_last_action(workflow, audit):
 
 def test_invalid_predicate_is_logged_as_error(workflow, audit):
     obj, template = workflow
-    invalid = Predicate("invalid", "param", path="items.quantity", operator="filled", aggregate="invalid")
-    transition = replace(template.transitions[1], condition=((Literal(invalid),),))
+    invalid = CollectionPredicate("amount", ParameterPredicate("quantity", Filled()), all)
+    transition = replace(template.transitions[1], condition=invalid)
     engine = make_engine((obj, replace(template, transitions=(*template.transitions, transition))))
     enter_composition(engine, audit)
 
     assert_entry(
         audit, action_command(engine, "reviewer", "agree"),
-        "error", "composition", "composition", reason="Неизвестный агрегатор",
+        "error", "composition", "composition", reason="должен быть списком объектов",
     )
     assert engine.instances[ORDER_ID].last_action == "finish"
 

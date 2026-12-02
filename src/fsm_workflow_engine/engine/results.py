@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
-from ..models import ObjectId
+from ..objects import ObjectId
 
 
 @dataclass(frozen=True, kw_only=True)

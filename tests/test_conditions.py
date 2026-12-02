@@ -1,32 +1,37 @@
+import operator
 from decimal import Decimal
+from math import isqrt
 
 import pytest
 
-from fsm_workflow_engine.engine import ConditionEvaluator
-from fsm_workflow_engine.models import (
-    DECIMAL,
-    INTEGER,
-    STRING,
+from fsm_workflow_engine.evaluation import (
+    Always,
+    And,
+    ClassPredicate,
+    CollectionPredicate,
+    Comparison,
+    Filled,
+    Not,
+    Or,
+    ParameterPredicate,
+    ReferencePredicate,
+    SatisfiesConstraints,
+)
+from fsm_workflow_engine.objects import (
+    Constraint,
     CustomType,
     CustomValue,
+    DECIMAL,
+    INTEGER,
     ListType,
-    Literal,
     Max,
     Min,
     MinQuantity,
     ObjectId,
     Parameter,
-    Predicate,
+    STRING,
     Value,
 )
-
-
-def parameter(path, operator, value=None, *, aggregate=None):
-    return Predicate(path, "param", path=path, operator=operator, value=value, aggregate=aggregate)
-
-
-def evaluate(obj, predicate):
-    return ConditionEvaluator().evaluate(((Literal(predicate),),), obj)
 
 
 @pytest.fixture
@@ -71,87 +76,90 @@ def order_data():
 
 
 @pytest.mark.parametrize(
-    ("path", "operator", "value", "expected"),
+    ("parameter_id", "check", "expected"),
     [
-        ("amount", "=", 0.1, True),
-        ("amount", "!=", "0.1", False),
-        ("amount", "<", 1, True),
-        ("amount", "<=", 0.1, True),
-        ("amount", ">", 1, False),
-        ("amount", ">=", 0.1, True),
-        ("amount", "in_range", None, True),
-        ("note", "!=", "по умолчанию", False),
-        ("unknown", "!=", 5, False),
-        ("code", "filled", None, True),
-        ("discount", "filled", None, True),
-        ("discount", "in_range", None, True),
-        ("items", "filled", None, True),
-        ("items", "=", 2, True),
-        ("items", ">=", 3, False),
-        ("items", "in_range", None, True),
-        ("main_item", "=", "bulk-1", True),
-        ("main_item", "!=", "regular-1", True),
-        ("main_item.quantity", "in_range", None, False),
+        ("amount", Comparison(operator.eq, 0.1), True),
+        ("amount", Comparison(operator.ne, "0.1"), False),
+        ("amount", Comparison(operator.lt, 1), True),
+        ("amount", Comparison(operator.le, 0.1), True),
+        ("amount", Comparison(operator.gt, 1), False),
+        ("amount", Comparison(operator.ge, 0.1), True),
+        ("amount", SatisfiesConstraints(), True),
+        ("note", Comparison(operator.ne, "по умолчанию"), False),
+        ("unknown", Comparison(operator.ne, 5), False),
+        ("code", Filled(), True),
+        ("discount", Filled(), True),
+        ("discount", SatisfiesConstraints(), True),
+        ("items", Filled(), True),
+        ("items", Comparison(operator.eq, 2), True),
+        ("items", Comparison(operator.ge, 3), False),
+        ("items", SatisfiesConstraints(), True),
+        ("main_item", Filled(), True),
+        ("main_item", Comparison(operator.eq, "bulk-1"), True),
+        ("main_item", Comparison(operator.ne, "regular-1"), True),
     ],
 )
-def test_parameter_predicates(order_data, path, operator, value, expected):
+def test_parameter_predicates(order_data, parameter_id, check, expected):
     obj, _ = order_data
-    assert evaluate(obj, parameter(path, operator, value)) is expected
+    assert ParameterPredicate(parameter_id, check).evaluate(obj) is expected
+
+
+def test_single_reference_and_its_ground_parameter(order_data):
+    obj, _ = order_data
+    target = obj.value["main_item"]
+
+    assert ParameterPredicate("main_item", Comparison(operator.eq, target)).evaluate(obj)
+    assert ReferencePredicate("main_item", ParameterPredicate("quantity", Comparison(operator.eq, 5))).evaluate(obj)
+    assert not ReferencePredicate("main_item", ParameterPredicate("quantity", SatisfiesConstraints())).evaluate(obj)
 
 
 def test_class_predicate_accepts_subclass(order_data):
     obj, base_item = order_data
-    bulk = obj.value["main_item"]
+    predicate = ClassPredicate(base_item)
 
-    assert evaluate(bulk, Predicate("is_item", "class", target_class=base_item))
-    assert not evaluate(obj, Predicate("is_item", "class", target_class=base_item))
+    assert predicate.evaluate(obj.value["main_item"])
+    assert not predicate.evaluate(obj)
 
 
-@pytest.mark.parametrize(("aggregate", "mixed", "empty"), [("all", False, True), ("any", True, False)])
+@pytest.mark.parametrize(("aggregate", "mixed", "empty"), [(all, False, True), (any, True, False)])
 def test_composition_uses_actual_item_class_and_aggregate(order_data, aggregate, mixed, empty):
     obj, _ = order_data
     empty_order = CustomValue(ObjectId("empty"), obj.type)
-    predicate = parameter("items.quantity", "in_range", aggregate=aggregate)
+    predicate = CollectionPredicate("items", ParameterPredicate("quantity", SatisfiesConstraints()), aggregate)
 
-    assert evaluate(obj, predicate) is mixed
-    assert evaluate(empty_order, predicate) is empty
-    assert not evaluate(empty_order, parameter("items", "filled"))
-    assert not evaluate(empty_order, parameter("items", "in_range"))
-    assert not evaluate(empty_order, parameter("main_item.quantity", "filled"))
-
-
-def test_aggregate_can_be_registered(order_data):
-    obj, _ = order_data
-    predicate = parameter("items.quantity", "in_range", aggregate="exactly_one")
-    evaluator = ConditionEvaluator({"exactly_one": lambda results: sum(results) == 1})
-
-    assert evaluator.evaluate(((Literal(predicate),),), obj)
+    assert predicate.evaluate(obj) is mixed
+    assert predicate.evaluate(empty_order) is empty
+    assert not ParameterPredicate("items", Filled()).evaluate(empty_order)
+    assert not ParameterPredicate("items", SatisfiesConstraints()).evaluate(empty_order)
+    assert not ReferencePredicate("main_item", ParameterPredicate("quantity", Filled())).evaluate(empty_order)
 
 
-@pytest.mark.parametrize(
-    ("path", "aggregate", "message"),
-    [
-        ("items.quantity", "unknown", "Неизвестный агрегатор"),
-        ("items.quantity", None, "требуется агрегатор"),
-        ("main_item.quantity", "any", "агрегатор недопустим"),
-        ("items.main.quantity", "all", "Некорректный путь"),
-    ],
-)
-def test_invalid_path_or_aggregate_reports_error(order_data, path, aggregate, message):
-    obj, _ = order_data
-    with pytest.raises(ValueError, match=message):
-        evaluate(obj, parameter(path, "filled", aggregate=aggregate))
+def test_satisfies_constraints_checks_arbitrary_parameter_rules():
+    class SquarePlusOne(Constraint):
+        def supports(self, param_type):
+            return param_type == INTEGER
+
+        def check(self, value):
+            return value >= 1 and isqrt(value - 1) ** 2 == value - 1
+
+    item_type = CustomType(
+        "item", "Позиция", [Parameter("quantity", "Количество", INTEGER, constraints=(SquarePlusOne(),))]
+    )
+    valid = CustomValue(ObjectId("valid"), item_type, {"quantity": Value(INTEGER, 5)})
+    invalid = CustomValue(ObjectId("invalid"), item_type, {"quantity": Value(INTEGER, 6)})
+    predicate = ParameterPredicate("quantity", SatisfiesConstraints())
+
+    assert predicate.evaluate(valid)
+    assert not predicate.evaluate(invalid)
 
 
 def test_dnf_combines_groups_negates_and_short_circuits(order_data):
     obj, _ = order_data
-    amount = Literal(parameter("amount", "in_range"))
-    code = Literal(parameter("code", "filled"))
-    unset = Literal(parameter("note", "filled"))
-    not_unset = Literal(unset.predicate, negated=True)
-    invalid = Literal(parameter("items.quantity", "in_range", aggregate="invalid"))
-    evaluator = ConditionEvaluator()
+    amount = ParameterPredicate("amount", SatisfiesConstraints())
+    code = ParameterPredicate("code", Filled())
+    unset = ParameterPredicate("note", Filled())
+    invalid = CollectionPredicate("amount", code, all)
 
-    assert evaluator.evaluate((), obj)
-    assert evaluator.evaluate(((unset, invalid), (amount, code, not_unset), (invalid,)), obj)
-    assert not evaluator.evaluate(((amount, unset), (code, unset)), obj)
+    assert Always().evaluate(obj)
+    assert Or(And(unset, invalid), And(amount, code, Not(unset)), invalid).evaluate(obj)
+    assert not Or(And(amount, unset), And(code, unset)).evaluate(obj)

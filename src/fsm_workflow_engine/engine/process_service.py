@@ -1,7 +1,6 @@
 from uuid import uuid4
 
-from ..audit import AuditLog
-from ..models import LogEntry
+from ..audit import AuditLog, LogEntry
 from .commands import Command
 from .results import OperationResult
 

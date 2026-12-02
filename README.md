@@ -13,7 +13,7 @@ uv run fsm-workflow snapshot
 uv run fsm-workflow-tui configs/sample_config.yaml
 ```
 
-Для CLI путь к конфигурации задаётся через `--config` перед подкомандой. Каждый вызов CLI создаёт новую сессию. Для последовательного запуска процесса и его действий используйте TUI или `WorkflowSession`.
+Для CLI путь к конфигурации задаётся через `--config` перед подкомандой. Каждый вызов CLI создаёт новую сессию. В одной сессии CLI можно выполнить цепочку через `fsm-workflow run start:ivanov:order-1 act:ivanov:order-1:submit`.
 
 CLI и TUI также можно запустить как модули.
 
@@ -28,10 +28,11 @@ uv run python -m fsm_workflow_engine.ui configs/sample_config.yaml
 
 ```text
 src/fsm_workflow_engine/
-├── engine/        # Исполнение переходов и вычисление условий
+├── objects/       # Типы, значения и ограничения параметров
+├── evaluation/    # Выражения, операторы, агрегаторы и вычисление условий
+├── engine/        # Модели процессов, команды, переходы и результаты
 ├── audit/         # Журнал команд в памяти и JSONL
 ├── parser/        # Загрузка и разбор YAML в parser.py
-├── models/        # Объекты, типы, процессы, команды и записи журнала
 ├── services/      # Сессия исполнения для CLI, TUI и API
 ├── api/           # Контракт будущего HTTP API
 ├── ui/            # Терминальный интерфейс

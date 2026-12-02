@@ -11,38 +11,45 @@ from typing import Any
 
 import yaml
 
-from ..models import (
+from ..engine.processes import Action, EmitRule, ProcessTemplate, Role, State, Transition, User
+from ..evaluation import (
+    DEFAULT_CONDITION_CONFIG,
+    Aggregate,
+    Always,
+    And,
+    ClassPredicate,
+    CollectionPredicate,
+    CollectionValuePredicate,
+    Comparison,
+    ConditionConfig,
+    Expression,
+    Filled,
+    Not,
+    Or,
+    ParameterPredicate,
+    ProcessPredicate,
+    ReferencePredicate,
+    SatisfiesConstraints,
+    ValueCheck,
+)
+from ..objects import (
     DECIMAL,
     INTEGER,
     STRING,
-    Action,
-    ConditionDNF,
     Constraint,
     CustomType,
     CustomValue,
-    EmitRule,
     ListType,
-    Literal,
     Max,
     MaxQuantity,
     Min,
     MinQuantity,
     ObjectId,
     Parameter,
-    Predicate,
-    ProcessTemplate,
-    Role,
-    State,
-    Transition,
     Type,
-    User,
     Value,
 )
 
-ALLOWED_OPERATORS = frozenset({"filled", "=", "!=", "<", "<=", ">", ">=", "in_range"})
-COMPARISON_OPERATORS = frozenset({"=", "!=", "<", "<=", ">", ">="})
-ALLOWED_AGGREGATORS = frozenset({"all", "any"})
-ALLOWED_PREDICATE_KINDS = frozenset({"param", "class", "process"})
 ALLOWED_PROCESS_FIELDS = frozenset({"state", "last_action"})
 
 
@@ -66,7 +73,9 @@ class ParsedConfig:
         object.__setattr__(self, "templates", MappingProxyType(dict(self.templates)))
 
 
-def load_config_yaml(path: str | Path) -> ParsedConfig:
+def load_config_yaml(
+    path: str | Path, *, condition_config: ConditionConfig = DEFAULT_CONDITION_CONFIG,
+) -> ParsedConfig:
     file_path = Path(path)
     try:
         content = file_path.read_text(encoding="utf-8")
@@ -82,10 +91,12 @@ def load_config_yaml(path: str | Path) -> ParsedConfig:
         raw = {}
     if not isinstance(raw, Mapping):
         raise ConfigParseError("Корень YAML-конфигурации должен быть отображением (mapping)")
-    return load_config(raw)
+    return load_config(raw, condition_config=condition_config)
 
 
-def load_config(data: Mapping[str, Any]) -> ParsedConfig:
+def load_config(
+    data: Mapping[str, Any], *, condition_config: ConditionConfig = DEFAULT_CONDITION_CONFIG,
+) -> ParsedConfig:
     if not isinstance(data, Mapping):
         raise ConfigParseError("Конфигурация должна быть отображением (mapping)")
 
@@ -103,6 +114,7 @@ def load_config(data: Mapping[str, Any]) -> ParsedConfig:
         _require_list_or_empty(data, "processes", "корне конфигурации"),
         classes,
         roles,
+        condition_config,
     )
 
     return ParsedConfig(
@@ -177,7 +189,7 @@ def _parse_classes(raw_classes: list[Any]) -> dict[str, CustomType]:
         building_types.add(cid)
         try:
             raw_params = _require_list_or_empty(spec, "parameters", f"класса {cid!r}")
-            params: list[Parameter[Any]] = []
+            params: list[Parameter] = []
             for raw_param in raw_params:
                 if not isinstance(raw_param, Mapping):
                     raise ConfigParseError(f"Параметр класса {cid!r} должен быть отображением")
@@ -193,7 +205,7 @@ def _parse_classes(raw_classes: list[Any]) -> dict[str, CustomType]:
         finally:
             building_types.discard(cid)
 
-    def resolve_type_ref(type_spec: str) -> Type[Any]:
+    def resolve_type_ref(type_spec: str) -> Type:
         if type_spec == "integer":
             return INTEGER
         if type_spec == "decimal":
@@ -236,9 +248,9 @@ def _extract_list_inner_type(type_spec: str) -> str:
 
 def _build_parameter(
     raw_param: Mapping[str, Any],
-    resolve_type_ref: Callable[[str], Type[Any]],
+    resolve_type_ref: Callable[[str], Type],
     class_id: str,
-) -> Parameter[Any]:
+) -> Parameter:
     _check_allowed_keys(
         raw_param,
         {"id", "title", "type", "default", "constraints"},
@@ -251,7 +263,7 @@ def _build_parameter(
 
     constraints = _build_constraints(raw_param.get("constraints"), param_type, f"{class_id}.{pid}")
 
-    default_val: Value[Any] | None = None
+    default_val: Value | None = None
     if "default" in raw_param and raw_param["default"] is not None:
         if isinstance(param_type, CustomType):
             raise ConfigParseError(
@@ -277,9 +289,9 @@ def _build_parameter(
 
 def _build_constraints(
     raw_constraints: Any,
-    param_type: Type[Any],
+    param_type: Type,
     ctx: str,
-) -> tuple[Constraint[Any], ...]:
+) -> tuple[Constraint, ...]:
     if raw_constraints is None:
         return ()
     if not isinstance(raw_constraints, Mapping):
@@ -291,7 +303,7 @@ def _build_constraints(
         f"constraints у {ctx}",
     )
 
-    result: list[Constraint[Any]] = []
+    result: list[Constraint] = []
     for key, bound in raw_constraints.items():
         if bound is None:
             continue
@@ -352,7 +364,7 @@ def _parse_objects(
             if not isinstance(raw_values, Mapping):
                 raise ConfigParseError(f"Поле values объекта {oid!r} должно быть отображением")
 
-            converted_values: dict[str, Value[Any] | None] = {}
+            converted_values: dict[str, Value | None] = {}
             for param_name, raw_val in raw_values.items():
                 if not isinstance(param_name, str) or param_name not in obj_type.parameters:
                     raise ConfigParseError(
@@ -414,7 +426,7 @@ def _parse_objects(
     return built
 
 
-def _convert_scalar_or_empty_list(raw: Any, expected_type: Type[Any], ctx: str) -> Value[Any]:
+def _convert_scalar_or_empty_list(raw: Any, expected_type: Type, ctx: str) -> Value:
     if expected_type is INTEGER:
         return Value(INTEGER, _to_int(raw, ctx))
     if expected_type is DECIMAL:
@@ -432,10 +444,10 @@ def _convert_scalar_or_empty_list(raw: Any, expected_type: Type[Any], ctx: str) 
 
 def _convert_value(
     raw: Any,
-    expected_type: Type[Any],
+    expected_type: Type,
     resolve_object: Callable[[ObjectId], CustomValue],
     ctx: str,
-) -> Value[Any]:
+) -> Value:
     try:
         if expected_type is INTEGER:
             return Value(INTEGER, _to_int(raw, ctx))
@@ -506,6 +518,7 @@ def _parse_templates(
     raw_processes: list[Any],
     classes: Mapping[str, CustomType],
     roles: Mapping[str, Role],
+    condition_config: ConditionConfig,
 ) -> dict[str, ProcessTemplate]:
     templates: dict[str, ProcessTemplate] = {}
     for proc in raw_processes:
@@ -550,6 +563,8 @@ def _parse_templates(
         predicates = _parse_predicates(
             _require_list_or_empty(proc, "predicates", f"predicates процесса {pid!r}"),
             classes,
+            classes[class_id],
+            condition_config,
             pid,
         )
         transitions = _parse_transitions(
@@ -618,12 +633,16 @@ def _parse_actions(raw_actions: list[Any], proc_id: str) -> dict[str, Action]:
 def _parse_predicates(
     raw_predicates: list[Any],
     classes: Mapping[str, CustomType],
+    target_class: CustomType,
+    condition_config: ConditionConfig,
     proc_id: str,
-) -> dict[str, Predicate]:
-    predicates: dict[str, Predicate] = {}
+) -> dict[str, Expression]:
+    predicates: dict[str, Expression] = {}
+
     for pred in raw_predicates:
         if not isinstance(pred, Mapping):
             raise ConfigParseError(f"Предикат в процессе {proc_id!r} должен быть отображением")
+
         _check_allowed_keys(
             pred,
             {"id", "kind", "path", "operator", "value", "aggregate", "target_class", "link", "field"},
@@ -633,78 +652,127 @@ def _parse_predicates(
         if pr_id in predicates:
             raise ConfigParseError(f"Дублирующийся id предиката {pr_id!r} в процессе {proc_id!r}")
 
-        kind = _require_non_empty_str(pred, "kind", f"предиката {proc_id}.{pr_id}")
-        if kind not in ALLOWED_PREDICATE_KINDS:
-            raise ConfigParseError(f"Неизвестный kind {kind!r} у предиката {proc_id}.{pr_id}")
+        context = f"предиката {proc_id}.{pr_id}"
+        aggregate_name = pred.get("aggregate")
+        aggregate = None
+        if aggregate_name is not None:
+            if not isinstance(aggregate_name, str) or aggregate_name not in condition_config.aggregators:
+                raise ConfigParseError(f"Неизвестный агрегатор {aggregate_name!r} у {context}")
+            aggregate = condition_config.aggregators[aggregate_name]
 
-        aggregate = pred.get("aggregate")
-        if aggregate is not None:
-            if not isinstance(aggregate, str) or aggregate not in ALLOWED_AGGREGATORS:
-                raise ConfigParseError(
-                    f"Неизвестный агрегатор {aggregate!r} у предиката {proc_id}.{pr_id}"
-                )
+        kind = _require_non_empty_str(pred, "kind", context)
+        expression: Expression
+        match kind:
+            case "param":
+                path = _require_non_empty_str(pred, "path", context)
+                check = _parse_value_check(pred, context, condition_config)
+                expression = _parse_parameter_path(path, check, aggregate, target_class, context)
+            case "class":
+                class_id = _require_non_empty_str(pred, "target_class", context)
+                if class_id not in classes:
+                    raise ConfigParseError(f"Неизвестный класс {class_id!r} у {context}")
+                expression = ClassPredicate(classes[class_id])
+            case "process":
+                link = _require_non_empty_str(pred, "link", context)
+                field = _require_non_empty_str(pred, "field", context)
+                if field not in ALLOWED_PROCESS_FIELDS:
+                    raise ConfigParseError(f"Некорректное поле {field!r} у {context}")
+                operator = pred.get("operator")
+                if operator is not None:
+                    _parse_value_check(pred, context, condition_config)
 
-        target_cls: CustomType | None = None
-        path = pred.get("path")
-        operator = pred.get("operator")
-        pred_value = pred.get("value")
-        link = pred.get("link")
-        field_name = pred.get("field")
+                expression = ProcessPredicate(link, field, operator, pred.get("value"), aggregate_name)
+            case _:
+                raise ConfigParseError(f"Неизвестный kind {kind!r} у {context}")
 
-        if kind == "param":
-            if not isinstance(path, str) or not path:
-                raise ConfigParseError(f"Предикат kind='param' {proc_id}.{pr_id} требует непустой path")
-            if not isinstance(operator, str) or operator not in ALLOWED_OPERATORS:
-                raise ConfigParseError(
-                    f"Некорректный оператор {operator!r} у предиката {proc_id}.{pr_id}"
-                )
-            if operator in COMPARISON_OPERATORS and pred_value is None:
-                raise ConfigParseError(
-                    f"Оператор сравнения {operator!r} у предиката {proc_id}.{pr_id} требует value"
-                )
-        elif kind == "class":
-            tc_id = _require_non_empty_str(pred, "target_class", f"предиката {proc_id}.{pr_id}")
-            if tc_id not in classes:
-                raise ConfigParseError(
-                    f"Предикат {proc_id}.{pr_id} ссылается на неизвестный класс {tc_id!r}"
-                )
-            target_cls = classes[tc_id]
-        elif kind == "process":
-            if not isinstance(link, str) or not link:
-                raise ConfigParseError(f"Предикат kind='process' {proc_id}.{pr_id} требует непустой link")
-            if not isinstance(field_name, str) or field_name not in ALLOWED_PROCESS_FIELDS:
-                raise ConfigParseError(
-                    f"Некорректное поле {field_name!r} у предиката процесса {proc_id}.{pr_id}"
-                )
-            if operator is not None:
-                if not isinstance(operator, str) or operator not in ALLOWED_OPERATORS:
-                    raise ConfigParseError(
-                        f"Некорректный оператор {operator!r} у предиката {proc_id}.{pr_id}"
-                    )
-                if operator in COMPARISON_OPERATORS and pred_value is None:
-                    raise ConfigParseError(
-                        f"Оператор сравнения {operator!r} у предиката {proc_id}.{pr_id} требует value"
-                    )
+        predicates[pr_id] = expression
 
-        predicates[pr_id] = Predicate(
-            id=pr_id,
-            kind=kind,
-            path=path,
-            operator=operator,
-            value=pred_value,
-            aggregate=aggregate,
-            target_class=target_cls,
-            link=link,
-            field=field_name,
-        )
     return predicates
+
+
+def _parse_value_check(pred: Mapping[str, Any], context: str, condition_config: ConditionConfig) -> ValueCheck:
+    operator = _require_non_empty_str(pred, "operator", context)
+    match operator:
+        case "filled":
+            return Filled()
+        case "satisfies_constraints":
+            return SatisfiesConstraints()
+        case _:
+            compare = condition_config.operators.get(operator)
+            if compare is None:
+                raise ConfigParseError(f"Неизвестный оператор {operator!r} у {context}")
+
+            operand = pred.get("value")
+            if operand is None:
+                raise ConfigParseError(f"Оператор сравнения {operator!r} требует value у {context}")
+
+            return Comparison(compare, operand)
+
+
+def _parse_parameter_path(
+    path: str,
+    check: ValueCheck,
+    aggregate: Aggregate | None,
+    target_class: CustomType,
+    context: str,
+) -> Expression:
+    parts = path.split(".")
+    if not all(parts):
+        raise ConfigParseError(f"Некорректный путь к параметру {path!r} у {context}")
+
+    steps: list[tuple[str, Aggregate | None]] = []
+    owner: CustomType | None = target_class
+    remaining_aggregate = aggregate
+    for name in parts[:-1]:
+        parameter = owner.parameters.get(name) if owner is not None else None
+        parameter_type = parameter.type if parameter is not None else None
+        step_aggregate = None
+
+        match parameter_type:
+            case CustomType() as reference_type:
+                owner = reference_type
+            case None if remaining_aggregate is None:
+                owner = None
+            case ListType(element_type=CustomType()) | None:
+                if remaining_aggregate is None:
+                    if aggregate is not None:
+                        raise ConfigParseError(f"В пути {path!r} можно обойти только один список у {context}")
+                    raise ConfigParseError(f"Для пути {path!r} требуется агрегатор у {context}")
+
+                step_aggregate = remaining_aggregate
+                remaining_aggregate = None
+                owner = parameter_type.element_type if isinstance(parameter_type, ListType) else None
+            case _:
+                raise ConfigParseError(f"Путь {path!r} должен проходить через объект или список объектов у {context}")
+
+        steps.append((name, step_aggregate))
+
+    last = parts[-1]
+    expression: Expression
+    if remaining_aggregate is None:
+        expression = ParameterPredicate(last, check)
+    else:
+        parameter = owner.parameters.get(last) if owner is not None else None
+        if parameter is None or not isinstance(parameter.type, ListType):
+            raise ConfigParseError(f"Для агрегатора в пути {path!r} требуется список у {context}")
+        if not isinstance(check, Comparison):
+            raise ConfigParseError(f"Поэлементная проверка списка {path!r} требует оператор сравнения у {context}")
+        expression = CollectionValuePredicate(last, check, remaining_aggregate)
+
+    for name, step_aggregate in reversed(steps):
+        if step_aggregate is None:
+            expression = ReferencePredicate(name, expression)
+        else:
+            expression = CollectionPredicate(name, expression, step_aggregate)
+
+    return expression
 
 
 def _parse_transitions(
     raw_transitions: list[Any],
     states: Mapping[str, State],
     actions: Mapping[str, Action],
-    predicates: Mapping[str, Predicate],
+    predicates: Mapping[str, Expression],
     proc_id: str,
 ) -> list[Transition]:
     transitions: list[Transition] = []
@@ -748,7 +816,7 @@ def _parse_transitions(
         if source_link is not None and (not isinstance(source_link, str) or not source_link):
             raise ConfigParseError(f"Некорректный source_link в процессе {proc_id!r}: {source_link!r}")
 
-        dnf = _parse_condition_dnf(tr.get("condition"), predicates, proc_id)
+        condition = _parse_condition_dnf(tr.get("condition"), predicates, proc_id)
 
         raw_emits = _require_list_or_empty(tr, "emit", f"emit перехода процесса {proc_id!r}")
         emits: list[EmitRule] = []
@@ -768,7 +836,7 @@ def _parse_transitions(
                 from_state=states[from_id],
                 to_state=states[to_id],
                 action=act_obj,
-                condition=dnf,
+                condition=condition,
                 on_event=on_event_str,
                 source_link=source_link,
                 emit=tuple(emits),
@@ -779,21 +847,21 @@ def _parse_transitions(
 
 def _parse_condition_dnf(
     raw_cond: Any,
-    predicates: Mapping[str, Predicate],
+    predicates: Mapping[str, Expression],
     proc_id: str,
-) -> ConditionDNF:
-    if raw_cond is None:
-        return ()
+) -> Expression:
+    if raw_cond is None or raw_cond == []:
+        return Always()
     if not isinstance(raw_cond, list):
         raise ConfigParseError(f"Условие ДНФ в процессе {proc_id!r} должно быть списком дизъюнктов")
 
-    clauses: list[tuple[Literal, ...]] = []
+    clauses: list[Expression] = []
     for clause in raw_cond:
         if not isinstance(clause, list) or len(clause) == 0:
             raise ConfigParseError(
                 f"Дизъюнкт ДНФ в процессе {proc_id!r} должен быть непустым списком литералов"
             )
-        literals: list[Literal] = []
+        literals: list[Expression] = []
         for lit in clause:
             if not isinstance(lit, Mapping):
                 raise ConfigParseError(f"Литерал ДНФ в процессе {proc_id!r} должен быть отображением")
@@ -802,9 +870,12 @@ def _parse_condition_dnf(
             if pred_id not in predicates:
                 raise ConfigParseError(f"Неизвестный предикат {pred_id!r} в процессе {proc_id!r}")
             negated = _require_bool_or_default(lit, "negated", False, f"negated литерала {pred_id!r}")
-            literals.append(Literal(predicate=predicates[pred_id], negated=negated))
-        clauses.append(tuple(literals))
-    return tuple(clauses)
+            predicate = predicates[pred_id]
+            literals.append(Not(predicate) if negated else predicate)
+
+        clauses.append(And(*literals))
+
+    return Or(*clauses)
 
 
 # --- Вспомогательные проверки и приведения типов ---
@@ -864,7 +935,7 @@ def _to_decimal(raw: Any, ctx: str) -> Decimal:
     return dec
 
 
-def _to_number(raw: Any, param_type: Type[Any], ctx: str) -> int | Decimal:
+def _to_number(raw: Any, param_type: Type, ctx: str) -> int | Decimal:
     if param_type is INTEGER:
         return _to_int(raw, ctx)
     if param_type is DECIMAL:

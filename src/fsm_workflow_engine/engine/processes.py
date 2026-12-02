@@ -1,13 +1,13 @@
-"""Пользователи, предикаты, шаблоны и экземпляры процессов."""
+"""Пользователи, шаблоны и экземпляры процессов."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
 
-from .objects import CustomType, CustomValue
+from ..evaluation import Always, Expression
+from ..objects import CustomType, CustomValue
 
 
 @dataclass(frozen=True)
@@ -24,28 +24,6 @@ class User:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "roles", frozenset(self.roles))
-
-
-@dataclass(frozen=True)
-class Predicate:
-    id: str
-    kind: str                          # "param" | "class" | "process"
-    path: str | None = None
-    operator: str | None = None        # "filled" | "=" | "!=" | "<" | "<=" | ">" | ">=" | "in_range"
-    value: Any = None
-    aggregate: str | None = None       # "all" | "any" | None
-    target_class: CustomType | None = None
-    link: str | None = None
-    field: str | None = None
-
-
-@dataclass(frozen=True)
-class Literal:
-    predicate: Predicate
-    negated: bool = False
-
-
-ConditionDNF = tuple[tuple[Literal, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -77,14 +55,12 @@ class Transition:
     from_state: State
     to_state: State
     action: Action | None = None
-    condition: ConditionDNF = ()
+    condition: Expression = field(default_factory=Always)
     on_event: str | None = None
     source_link: str | None = None
     emit: tuple[EmitRule, ...] = ()
 
     def __post_init__(self) -> None:
-        frozen_dnf = tuple(tuple(clause) for clause in self.condition)
-        object.__setattr__(self, "condition", frozen_dnf)
         object.__setattr__(self, "emit", tuple(self.emit))
 
 
@@ -96,7 +72,7 @@ class ProcessTemplate:
     initial_state: State
     create_roles: frozenset[str] = field(default_factory=frozenset)
     actions: Mapping[str, Action] = field(default_factory=dict)
-    predicates: Mapping[str, Predicate] = field(default_factory=dict)
+    predicates: Mapping[str, Expression] = field(default_factory=dict)
     states: Mapping[str, State] = field(default_factory=dict)
     transitions: tuple[Transition, ...] = ()
     _transition_index: Mapping[tuple[str, str], tuple[Transition, ...]] = field(

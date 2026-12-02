@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from ..models import ObjectId
+from ..objects import ObjectId
 from .process_engine import ProcessEngine
 from .results import OperationResult
 

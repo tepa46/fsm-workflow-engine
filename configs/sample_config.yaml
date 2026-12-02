@@ -85,7 +85,7 @@ processes:
       - id: amount_ok
         kind: param
         path: total_amount
-        operator: in_range
+        operator: satisfies_constraints
     transitions:
       - from: registration
         to: approval
