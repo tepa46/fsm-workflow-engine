@@ -7,27 +7,21 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from ..audit import AuditLog, JsonLinesLog, MemoryLog
+from ..audit import AuditLog, JsonLinesLog, LogEntry, MemoryLog
 from ..engine import (
-    ConditionEvaluator,
-    ProcessEngine,
-    ProcessService,
-    RunActionCommand,
-    StartProcessCommand,
-)
-from ..models import (
     Action,
-    CustomValue,
-    ListType,
-    LogEntry,
-    ObjectId,
+    ProcessEngine,
     ProcessInstance,
+    ProcessService,
     ProcessTemplate,
     Role,
+    RunActionCommand,
+    StartProcessCommand,
     State,
     User,
-    Value,
 )
+from ..evaluation import ConditionEvaluator
+from ..objects import CustomValue, ListType, ObjectId, Value
 from ..parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
 
 
@@ -98,7 +92,8 @@ class WorkflowSession:
         audit_log_path: str | Path | None = None,
         evaluator: ConditionEvaluator | None = None,
     ) -> WorkflowSession:
-        cfg = load_config_yaml(path)
+        evaluator = evaluator if evaluator is not None else ConditionEvaluator()
+        cfg = load_config_yaml(path, condition_config=evaluator.config)
         return cls(cfg, config_path=path, audit_log_path=audit_log_path, evaluator=evaluator)
 
     @classmethod
@@ -109,7 +104,8 @@ class WorkflowSession:
         audit_log_path: str | Path | None = None,
         evaluator: ConditionEvaluator | None = None,
     ) -> WorkflowSession:
-        cfg = load_config(data)
+        evaluator = evaluator if evaluator is not None else ConditionEvaluator()
+        cfg = load_config(data, condition_config=evaluator.config)
         return cls(cfg, config_path=None, audit_log_path=audit_log_path, evaluator=evaluator)
 
     @property
@@ -171,7 +167,7 @@ class WorkflowSession:
             if target is None:
                 raise ConfigParseError("Путь к YAML-конфигурации не задан")
             self._config_path = target
-            fresh = load_config_yaml(target)
+            fresh = load_config_yaml(target, condition_config=self._evaluator.config)
             self.apply_config(fresh)
 
     def start_process(self, user_id: str, object_id: str | ObjectId) -> LogEntry:
@@ -253,7 +249,7 @@ class WorkflowSession:
                 valid_transitions = [
                     tr
                     for tr in matching_transitions
-                    if not tr.condition or self._evaluator.evaluate(tr.condition, inst.obj)
+                    if self._evaluator.evaluate(tr.condition, inst.obj)
                 ]
                 cond_ok = has_tr and len(valid_transitions) > 0
                 targets = tuple(dict.fromkeys(tr.to_state.id for tr in (valid_transitions or matching_transitions)))
@@ -351,7 +347,7 @@ class WorkflowSession:
             }
 
 
-def _serialize_value(val: Value[Any]) -> Any:
+def _serialize_value(val: Value) -> Any:
     if isinstance(val, CustomValue):
         return {
             "object_id": str(val.id),

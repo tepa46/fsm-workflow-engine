@@ -1,5 +1,5 @@
 """Журнал результатов обработки команд."""
 
-from .audit import AuditLog, JsonLinesLog, MemoryLog
+from .audit import AuditLog, JsonLinesLog, LogEntry, MemoryLog
 
-__all__ = ["AuditLog", "JsonLinesLog", "MemoryLog"]
+__all__ = ["AuditLog", "JsonLinesLog", "LogEntry", "MemoryLog"]

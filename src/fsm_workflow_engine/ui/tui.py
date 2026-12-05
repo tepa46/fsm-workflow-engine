@@ -11,7 +11,8 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Label, Log, Static
 
-from ..models import LogEntry, ObjectId
+from ..audit import LogEntry
+from ..objects import ObjectId
 from ..parser import ConfigParseError
 from ..services import ActionAvailability, ObjectSummary, WorkflowSession
 

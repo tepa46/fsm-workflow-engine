@@ -4,24 +4,19 @@ import json
 import pytest
 
 from fsm_workflow_engine import ParsedConfig, WorkflowSession
-from fsm_workflow_engine.audit import JsonLinesLog
+from fsm_workflow_engine.audit import JsonLinesLog, LogEntry
 from fsm_workflow_engine.engine import (
-    ConditionEvaluator,
     ProcessEngine,
     ProcessService,
-    RunActionCommand,
-    StartProcessCommand,
-)
-from fsm_workflow_engine.models import (
-    CustomType,
-    CustomValue,
-    LogEntry,
-    ObjectId,
     ProcessTemplate,
     Role,
+    RunActionCommand,
+    StartProcessCommand,
     State,
     User,
 )
+from fsm_workflow_engine.evaluation import ConditionEvaluator
+from fsm_workflow_engine.objects import CustomType, CustomValue, ObjectId
 
 
 def test_jsonl_records_accepted_rejected_and_invalid_commands(tmp_path):

@@ -3,21 +3,29 @@ from decimal import Decimal
 from pathlib import Path
 import pytest
 
-from fsm_workflow_engine.models import (
+from fsm_workflow_engine.evaluation import (
+    Always,
+    And,
+    ConditionEvaluator,
+    Not,
+    Or,
+    ProcessPredicate,
+)
+from fsm_workflow_engine.objects import (
+    CustomValue,
     DECIMAL,
     INTEGER,
-    STRING,
-    CustomValue,
     ListType,
-    Literal,
     Max,
     MaxQuantity,
     Min,
     MinQuantity,
     ObjectId,
+    STRING,
     Value,
 )
 from fsm_workflow_engine.parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
+from fsm_workflow_engine.services import WorkflowSession
 
 
 def _base_config() -> dict:
@@ -127,16 +135,16 @@ def _base_config() -> dict:
                 ],
                 "predicates": [
                     {
-                        "id": "amount_in_range",
+                        "id": "valid_amount",
                         "kind": "param",
                         "path": "total_amount",
-                        "operator": "in_range",
+                        "operator": "satisfies_constraints",
                     },
                     {
                         "id": "items_qty_ok",
                         "kind": "param",
                         "path": "items",
-                        "operator": "in_range",
+                        "operator": "satisfies_constraints",
                     },
                     {
                         "id": "is_base_order",
@@ -150,7 +158,7 @@ def _base_config() -> dict:
                         "to": "approval",
                         "action": "submit",
                         "condition": [
-                            [{"predicate": "amount_in_range"}, {"predicate": "items_qty_ok"}],
+                            [{"predicate": "valid_amount"}, {"predicate": "items_qty_ok"}],
                             [{"predicate": "is_base_order", "negated": True}],
                         ],
                     },
@@ -163,6 +171,37 @@ def _base_config() -> dict:
             }
         ],
     }
+
+
+@pytest.fixture
+def nested_reference_config():
+    raw = _base_config()
+    raw["classes"].extend([
+        {
+            "id": "animal",
+            "title": "Животное",
+            "parameters": [
+                {"id": "weight", "title": "Вес", "type": "integer", "constraints": {"min": 1}},
+            ],
+        },
+        {
+            "id": "dog",
+            "title": "Собака",
+            "parent": "animal",
+            "parameters": [
+                {"id": "weight", "title": "Вес", "type": "integer", "constraints": {"min": 10}},
+            ],
+        },
+    ])
+    raw["classes"][1]["parameters"].append({"id": "animal", "title": "Животное", "type": "animal"})
+    raw["classes"][2]["parameters"].append({"id": "main_item", "title": "Основная позиция", "type": "order_item"})
+    raw["objects"].extend([
+        {"id": "animal-1", "class": "animal", "values": {"weight": 5}},
+        {"id": "dog-1", "class": "dog", "values": {"weight": 5}},
+    ])
+    raw["objects"][0]["values"]["animal"] = "dog-1"
+    raw["objects"][2]["values"]["main_item"] = "item-1"
+    return raw
 
 
 class TestParserSuccess:
@@ -287,16 +326,184 @@ class TestParserSuccess:
         assert tr0.from_state is tpl.states["registration"]
         assert tr0.to_state is tpl.states["approval"]
         assert tr0.action is tpl.actions["submit"]
-        assert tr0.condition == (
-            (
-                Literal(tpl.predicates["amount_in_range"], negated=False),
-                Literal(tpl.predicates["items_qty_ok"], negated=False),
-            ),
-            (
-                Literal(tpl.predicates["is_base_order"], negated=True),
-            ),
+        assert tr0.condition == Or(
+            And(tpl.predicates["valid_amount"], tpl.predicates["items_qty_ok"]),
+            And(Not(tpl.predicates["is_base_order"])),
         )
-        assert tpl.transitions[1].condition == ()
+        assert tpl.transitions[1].condition == Always()
+
+    def test_single_reference_and_collection_paths_in_one_transition(self):
+        raw = _base_config()
+        raw["classes"][-1]["parameters"].append({"id": "main", "title": "Основная позиция", "type": "order_item"})
+        raw["objects"][-1]["values"]["main"] = "item-1"
+        process = raw["processes"][0]
+        process["predicates"] = [
+            {"id": "link", "kind": "param", "path": "main", "operator": "=", "value": "item-1"},
+            {"id": "sku", "kind": "param", "path": "main.sku", "operator": "=", "value": "6204-2RS"},
+            {"id": "qty", "kind": "param", "path": "items.quantity", "operator": "multiple_of", "value": 5,
+             "aggregate": "exactly_one"},
+        ]
+        process["transitions"][0]["condition"] = [[{"predicate": key} for key in ("link", "sku", "qty")]]
+
+        with pytest.raises(ConfigParseError, match="Неизвестный оператор 'multiple_of'"):
+            load_config(raw, condition_config=ConditionEvaluator(aggregators={"exactly_one": any}).config)
+
+        evaluator = ConditionEvaluator(
+            aggregators={"exactly_one": lambda checks: sum(checks) == 1},
+            operators={"multiple_of": lambda value, divisor: value % divisor == 0},
+        )
+        session = WorkflowSession.from_dict(raw, evaluator=evaluator)
+        obj = session.objects[ObjectId("order-1")]
+        assert session.config.templates["supply_order"].predicates["qty"].evaluate(obj)
+        assert session.start_process("ivanov", "order-1").result == "accepted"
+        actions = {entry.action.id: entry for entry in session.list_actions("ivanov", "order-1")}
+        assert actions["submit"].executable
+        assert session.run_action("ivanov", "order-1", "submit").state_after == "approval"
+
+    @pytest.mark.parametrize(("animal_id", "expected"), [("dog-1", "accepted"), (None, "rejected")])
+    def test_path_follows_two_single_references(self, nested_reference_config, animal_id, expected):
+        raw = nested_reference_config
+        raw["objects"][0]["values"]["animal"] = animal_id
+        process = raw["processes"][0]
+        process["predicates"].append({
+            "id": "has_weight", "kind": "param", "path": "main_item.animal.weight", "operator": "filled",
+        })
+        process["transitions"][0]["condition"] = [[{"predicate": "has_weight"}]]
+
+        session = WorkflowSession.from_dict(raw)
+        assert session.start_process("ivanov", "order-1").result == "accepted"
+        assert session.run_action("ivanov", "order-1", "submit").result == expected
+
+    @pytest.mark.parametrize(("animal_id", "valid_weight"), [("animal-1", True), ("dog-1", False)])
+    def test_satisfies_constraints_uses_constraints_of_the_final_parameter_owner(
+        self, nested_reference_config, animal_id, valid_weight,
+    ):
+        raw = nested_reference_config
+        raw["objects"][0]["values"]["animal"] = animal_id
+        raw["processes"][0]["predicates"].extend([
+            {"id": "animal", "kind": "param", "path": "main_item.animal", "operator": "satisfies_constraints"},
+            {"id": "weight", "kind": "param", "path": "main_item.animal.weight", "operator": "satisfies_constraints"},
+        ])
+
+        config = load_config(raw)
+        order = config.objects[ObjectId("order-1")]
+        predicates = config.templates["supply_order"].predicates
+        assert predicates["animal"].evaluate(order)
+        assert predicates["weight"].evaluate(order) is valid_weight
+
+    @pytest.mark.parametrize(("animal_id", "expected"), [("animal-1", "accepted"), ("dog-1", "rejected")])
+    def test_collection_between_single_references(self, nested_reference_config, animal_id, expected):
+        raw = nested_reference_config
+        raw["classes"].append({
+            "id": "group",
+            "title": "Группа позиций",
+            "parameters": [{"id": "items", "title": "Позиции", "type": "list[order_item]"}],
+        })
+        raw["classes"][2]["parameters"][-1]["type"] = "group"
+        raw["objects"][0]["values"]["animal"] = "animal-1"
+        raw["objects"][1]["values"]["animal"] = animal_id
+        raw["objects"][2]["values"]["main_item"] = "group-1"
+        raw["objects"].append({
+            "id": "group-1", "class": "group", "values": {"items": ["item-1", "item-2"]},
+        })
+        process = raw["processes"][0]
+        process["predicates"].append({
+            "id": "valid_weights", "kind": "param", "path": "main_item.items.animal.weight",
+            "operator": "satisfies_constraints", "aggregate": "all",
+        })
+        process["transitions"][0]["condition"] = [[{"predicate": "valid_weights"}]]
+
+        session = WorkflowSession.from_dict(raw)
+        assert session.start_process("ivanov", "order-1").result == "accepted"
+        assert session.run_action("ivanov", "order-1", "submit").result == expected
+
+    @pytest.mark.parametrize(
+        ("numbers", "aggregate", "expected"),
+        [
+            ([3, 4], "all", True),
+            ([1, 4, 5], "all", False),
+            ([1, 4, 5], "any", True),
+            ([1, 4, 5], None, True),
+            ([], "all", True),
+            ([], "any", False),
+        ],
+    )
+    def test_number_list_comparison_with_and_without_aggregation(self, numbers, aggregate, expected):
+        raw = _base_config()
+        raw["classes"][-1]["parameters"].append({"id": "numbers", "title": "Числа", "type": "list[integer]"})
+        raw["objects"][-1]["values"]["numbers"] = numbers
+        raw["processes"][0]["predicates"].append({
+            "id": "greater_than_two", "kind": "param", "path": "numbers",
+            "operator": ">", "value": 2, "aggregate": aggregate,
+        })
+
+        config = load_config(raw)
+        predicate = config.templates["supply_order"].predicates["greater_than_two"]
+        assert predicate.evaluate(config.objects[ObjectId("order-1")]) is expected
+
+    @pytest.mark.parametrize("path", ["items.quantity", "numbers"])
+    def test_any_stops_evaluating_after_first_match(self, path):
+        raw = _base_config()
+        raw["classes"][-1]["parameters"].append({"id": "numbers", "title": "Числа", "type": "list[integer]"})
+        raw["objects"][-1]["values"]["numbers"] = [10, 1]
+        raw["processes"][0]["predicates"].append({
+            "id": "matches", "kind": "param", "path": path,
+            "operator": "record_and_compare", "value": 10, "aggregate": "any",
+        })
+        compared = []
+
+        def record_and_compare(left, right):
+            compared.append(left)
+            return left == right
+
+        evaluator = ConditionEvaluator(operators={"record_and_compare": record_and_compare})
+        config = load_config(raw, condition_config=evaluator.config)
+        predicate = config.templates["supply_order"].predicates["matches"]
+
+        assert predicate.evaluate(config.objects[ObjectId("order-1")])
+        assert compared == [10]
+
+    def test_related_process_predicate_is_loaded_as_metadata(self):
+        raw = _base_config()
+        proc = raw["processes"][0]
+        proc["predicates"].append({
+            "id": "verified", "kind": "process", "link": "customer", "field": "state",
+            "operator": "=", "value": "verified", "aggregate": "all",
+        })
+        proc["transitions"][0]["condition"] = [[{"predicate": "verified"}]]
+
+        session = WorkflowSession.from_dict(raw)
+        template = session.config.templates["supply_order"]
+        assert template.predicates["verified"] == ProcessPredicate("customer", "state", "=", "verified", "all")
+        assert session.start_process("ivanov", "order-1").result == "accepted"
+        result = session.run_action("ivanov", "order-1", "submit")
+        assert result.result == "error"
+        assert result.state_before == result.state_after == "registration"
+
+    @pytest.mark.parametrize(
+        ("path", "aggregate", "message"),
+        [
+            ("items.quantity", "unknown", "Неизвестный агрегатор"),
+            ("items.quantity", None, "требуется агрегатор"),
+            ("main.quantity", "any", "требуется список"),
+            ("items..quantity", "all", "Некорректный путь"),
+            ("items.related_orders.total_amount", "all", "можно обойти только один список"),
+            ("items", "all", "требует оператор сравнения"),
+            ("total_amount.quantity", None, "должен проходить через объект"),
+        ],
+    )
+    def test_invalid_path_or_aggregate_reports_error(self, path, aggregate, message):
+        raw = _base_config()
+        raw["classes"][-1]["parameters"].append({"id": "main", "title": "Основная позиция", "type": "order_item"})
+        raw["classes"][1]["parameters"].append(
+            {"id": "related_orders", "title": "Связанные заказы", "type": "list[base_order]"}
+        )
+        raw["processes"][0]["predicates"].append(
+            {"id": "invalid", "kind": "param", "path": path, "operator": "filled", "aggregate": aggregate}
+        )
+
+        with pytest.raises(ConfigParseError, match=message):
+            load_config(raw)
 
     def test_initial_state_works_when_is_initial_false_without_conflict(self):
         raw = _base_config()
@@ -408,25 +615,16 @@ class TestParserValidationErrors:
         with pytest.raises(ConfigParseError):
             load_config(raw)
 
-    def test_contradictory_bounds_rejected(self):
-        raw = {
-            "classes": [
-                {
-                    "id": "a",
-                    "title": "A",
-                    "parameters": [
-                        {
-                            "id": "n",
-                            "title": "N",
-                            "type": "integer",
-                            "constraints": {"min": 100, "max": 10},
-                        }
-                    ],
-                }
-            ]
-        }
-        with pytest.raises(ConfigParseError):
-            load_config(raw)
+    def test_contradictory_bounds_reject_transition_at_runtime(self):
+        raw = _base_config()
+        raw["classes"][2]["parameters"][0]["constraints"] = {"min": 100, "max": 10}
+        session = WorkflowSession.from_dict(raw)
+
+        assert session.start_process("ivanov", "order-1").result == "accepted"
+        result = session.run_action("ivanov", "order-1", "submit")
+
+        assert result.result == "rejected"
+        assert result.state_after == "registration"
 
     def test_empty_dnf_disjunct_rejected(self):
         raw = _base_config()

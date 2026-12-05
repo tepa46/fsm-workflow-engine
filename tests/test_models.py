@@ -2,28 +2,24 @@ from dataclasses import FrozenInstanceError
 from decimal import Decimal
 import pytest
 
-from fsm_workflow_engine.models import (
-    DECIMAL,
-    INTEGER,
-    STRING,
-    Action,
+from fsm_workflow_engine.audit import LogEntry
+from fsm_workflow_engine.engine import Action, ProcessTemplate, State, Transition, User
+from fsm_workflow_engine.evaluation import And, ClassPredicate, SatisfiesConstraints
+from fsm_workflow_engine.objects import (
     CustomType,
     CustomValue,
+    DECIMAL,
+    GroundType,
+    INTEGER,
     ListType,
-    Literal,
-    LogEntry,
     Max,
     MaxQuantity,
     Min,
     MinQuantity,
     ObjectId,
     Parameter,
-    Predicate,
-    ProcessTemplate,
+    STRING,
     ServiceMessage,
-    State,
-    Transition,
-    User,
     Value,
 )
 
@@ -263,17 +259,18 @@ class TestParameters:
             Parameter("p", "Параметр", param_type, constraints=(constraint,))
 
     @pytest.mark.parametrize(
-        ("param_type", "constraints"),
+        ("value", "constraints"),
         [
-            (INTEGER, (Min(10), Max(5))),
-            (DECIMAL, (Min(Decimal("2.5")), Max(Decimal("2.4")))),
-            (INTEGER, (Min(1), Min(10), Max(5))),
-            (ListType(INTEGER), (MinQuantity(3), MaxQuantity(1))),
+            (Value(INTEGER, 10), (Min(10), Max(5))),
+            (Value(DECIMAL, Decimal("2.4")), (Min(Decimal("2.5")), Max(Decimal("2.4")))),
+            (Value(INTEGER, 5), (Min(1), Min(10), Max(5))),
+            (Value(ListType(INTEGER), (Value(INTEGER, 1),)), (MinQuantity(3), MaxQuantity(1))),
         ],
     )
-    def test_contradictory_bounds_rejected(self, param_type, constraints):
-        with pytest.raises(ValueError):
-            Parameter("p", "Параметр", param_type, constraints=constraints)
+    def test_contradictory_bounds_fail_at_evaluation(self, value, constraints):
+        parameter = Parameter("p", "Параметр", value.type, constraints=constraints)
+
+        assert not SatisfiesConstraints().matches(value, parameter)
 
     def test_incompatible_defaults_rejected(self):
         base = CustomType("base", "База")
@@ -323,6 +320,22 @@ class TestCustomTypeInheritance:
         assert INTEGER != STRING
         assert ListType(INTEGER) == ListType(INTEGER)
         assert ListType(INTEGER) != ListType(STRING)
+
+    def test_equivalent_ground_type_validates_its_value(self):
+        integer = GroundType("integer", "Количество")
+        assert integer == INTEGER
+        with pytest.raises(TypeError):
+            Value(integer, "42")
+
+    def test_list_type_identity_follows_element_type(self):
+        item = CustomType("item", "Позиция")
+        renamed = CustomType("item", "Товар")
+        assert ListType(item) == ListType(renamed)
+        assert hash(ListType(item)) == hash(ListType(renamed))
+
+        same_id = CustomType("integer", "Объект")
+        assert not same_id.is_a(INTEGER)
+        assert not ListType(same_id).is_a(ListType(INTEGER))
 
     def test_multilevel_inheritance_and_is_a(self):
         root = CustomType("root", "Корень", [Parameter("a", "A", INTEGER)])
@@ -611,11 +624,11 @@ class TestProcessAndServiceModels:
         s_draft = State("draft", "Черновик", is_initial=True, roles=frozenset({"manager"}))
         s_done = State("done", "Готов", is_final=True)
         act = Action("approve", "Утвердить")
-        p1 = Predicate("p1", "class", target_class=order_t)
-        p2 = Predicate("p2", "class", target_class=CustomType("other", "Другой"))
+        p1 = ClassPredicate(order_t)
+        p2 = ClassPredicate(CustomType("other", "Другой"))
         assert p1 != p2
 
-        tr = Transition(s_draft, s_done, action=act, condition=[[Literal(p1)]])  # type: ignore[arg-type]
+        tr = Transition(s_draft, s_done, action=act, condition=And(p1))
         tpl = ProcessTemplate(
             "tpl-1",
             "Процесс",
@@ -628,7 +641,9 @@ class TestProcessAndServiceModels:
             transitions=[tr],  # type: ignore[arg-type]
         )
         assert isinstance(tpl.transitions, tuple)
-        assert isinstance(tpl.transitions[0].condition, tuple)
+        assert tpl.transitions[0].condition == And(p1)
+        with pytest.raises(FrozenInstanceError):
+            tr.condition.items = ()
         with pytest.raises(TypeError):
             tpl.states["new"] = s_done  # type: ignore[index]
 
