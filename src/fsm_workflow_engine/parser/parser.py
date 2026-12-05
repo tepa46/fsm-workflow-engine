@@ -35,7 +35,9 @@ from ..domain.objects import (
     Constraint,
     CustomType,
     CustomValue,
+    GroundValue,
     ListType,
+    ListValue,
     Max,
     MaxQuantity,
     Min,
@@ -45,8 +47,7 @@ from ..domain.objects import (
     Type,
     Value,
 )
-from ..domain.processes import Action, EmitRule, ProcessTemplate, State, Transition
-from ..domain.users import Role, User
+from ..domain.processes import Action, EmitRule, ProcessTemplate, Role, State, Transition, User
 from ..evaluation import DEFAULT_CONDITION_CONFIG, ConditionConfig
 
 ALLOWED_PROCESS_FIELDS = frozenset({"state", "last_action"})
@@ -411,16 +412,16 @@ def _parse_objects(
 
 def _convert_scalar_or_empty_list(raw: Any, expected_type: Type, ctx: str) -> Value:
     if expected_type is INTEGER:
-        return Value(INTEGER, _to_int(raw, ctx))
+        return GroundValue(_to_int(raw, ctx), ground_type=INTEGER)
     if expected_type is DECIMAL:
-        return Value(DECIMAL, _to_decimal(raw, ctx))
+        return GroundValue(_to_decimal(raw, ctx), ground_type=DECIMAL)
     if expected_type is STRING:
         if not isinstance(raw, str):
             raise ConfigParseError(f"Ожидалась строка для {ctx}, получено {type(raw).__name__}")
-        return Value(STRING, raw)
+        return GroundValue(raw, ground_type=STRING)
     if isinstance(expected_type, ListType):
         if isinstance(raw, (list, tuple)) and len(raw) == 0:
-            return Value(expected_type, ())
+            return ListValue((), element_type=expected_type.element_type)
         raise ConfigParseError(f"Непустой default для списочного параметра {ctx} не поддерживается")
     raise ConfigParseError(f"Неподдерживаемый default для типа {expected_type.id} в {ctx}")
 
@@ -433,13 +434,13 @@ def _convert_value(
 ) -> Value:
     try:
         if expected_type is INTEGER:
-            return Value(INTEGER, _to_int(raw, ctx))
+            return GroundValue(_to_int(raw, ctx), ground_type=INTEGER)
         if expected_type is DECIMAL:
-            return Value(DECIMAL, _to_decimal(raw, ctx))
+            return GroundValue(_to_decimal(raw, ctx), ground_type=DECIMAL)
         if expected_type is STRING:
             if not isinstance(raw, str):
                 raise ConfigParseError(f"Ожидалась строка для {ctx}, получено {type(raw).__name__}")
-            return Value(STRING, raw)
+            return GroundValue(raw, ground_type=STRING)
         if isinstance(expected_type, CustomType):
             if not isinstance(raw, str) or not raw:
                 raise ConfigParseError(f"Ожидался строковый id объекта для {ctx}")
@@ -456,7 +457,7 @@ def _convert_value(
                 _convert_value(item, expected_type.element_type, resolve_object, f"{ctx}[{idx}]")
                 for idx, item in enumerate(raw)
             )
-            return Value(expected_type, items)
+            return ListValue(items, element_type=expected_type.element_type)
     except (TypeError, ValueError) as exc:
         raise ConfigParseError(f"Некорректное значение для {ctx}: {exc}") from exc
 

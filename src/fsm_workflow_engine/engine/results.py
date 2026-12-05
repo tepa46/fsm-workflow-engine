@@ -4,8 +4,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from ..domain.objects import ObjectId
-from ..domain.objects.messages import ProcessEvent
-from ..domain.processes import Action, ProcessInstance
+from ..domain.processes import Action, ProcessEvent, ProcessInstance
 
 
 class Result(ABC):

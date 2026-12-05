@@ -3,8 +3,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from .objects import CustomType, CustomValue, ObjectId
-from .processes import ProcessTemplate
-from .users import Role, User
+from .processes import ProcessTemplate, Role, User
 
 
 @dataclass(frozen=True)

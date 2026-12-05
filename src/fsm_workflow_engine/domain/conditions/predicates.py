@@ -1,7 +1,7 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from ..objects import CustomType, CustomValue, ListType, ObjectId
+from ..objects import CustomType, CustomValue, ListValue, ObjectId
 from .checks import Comparison, ComparisonOperator, ValueCheck
 from .expressions import EMPTY_CONTEXT, Expression, ProcessContext
 
@@ -54,7 +54,7 @@ class CollectionPredicate(Expression):
         value = obj.value.get(self.collection)
         if value is None:
             return False
-        if not isinstance(value.type, ListType) or not isinstance(value.type.element_type, CustomType):
+        if not isinstance(value, ListValue) or not isinstance(value.type.element_type, CustomType):
             raise ValueError(f"Параметр {self.collection!r} должен быть списком объектов")
 
         return self.aggregate(self.inner.evaluate(item, processes) for item in value.value)
@@ -70,7 +70,7 @@ class CollectionValuePredicate(Expression):
         value = obj.value.get(self.collection)
         if value is None:
             return False
-        if not isinstance(value.type, ListType):
+        if not isinstance(value, ListValue):
             raise ValueError(f"Параметр {self.collection!r} должен быть списком")
 
         return self.aggregate(self.comparison.compare(item) for item in value.value)

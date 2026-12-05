@@ -1,30 +1,69 @@
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, NewType
+from typing import NewType
 
-from .types import CustomType, ListType, Type
+from .types import CustomType, GroundType, ListType, Type
 
 ObjectId = NewType("ObjectId", str)
 
 
-@dataclass(frozen=True)
-class Value:
+class Value(ABC):
     type: Type
-    value: Any
+    value: object
 
-    def __post_init__(self) -> None:
-        self.type.validate_payload(self.value)
+    @abstractmethod
+    def validate_payload(self, raw: object) -> None: ...
+
+
+@dataclass(frozen=True, init=False)
+class GroundValue(Value):
+    type: GroundType = field(init=False)
+    value: object
+
+    def __init__(self, value: object, *, ground_type: GroundType) -> None:
+        if not isinstance(ground_type, GroundType):
+            raise TypeError("Для GroundValue требуется GroundType")
+
+        object.__setattr__(self, "type", ground_type)
+        self.validate_payload(value)
+        object.__setattr__(self, "value", value)
+
+    def validate_payload(self, raw: object) -> None:
+        python_type = self.type.python_type()
+        if not isinstance(raw, python_type) or isinstance(raw, bool):
+            raise TypeError(f"Ожидалось {python_type.__name__} для {self.type.id}, получено {type(raw).__name__}")
+
+
+@dataclass(frozen=True, init=False)
+class ListValue(Value):
+    type: ListType = field(init=False)
+    value: tuple[Value, ...]
+
+    def __init__(self, value: tuple[Value, ...], *, element_type: Type) -> None:
+        if not isinstance(element_type, Type):
+            raise TypeError("element_type должен быть типом элемента списка")
+
+        object.__setattr__(self, "type", ListType(element_type))
+        self.validate_payload(value)
+        object.__setattr__(self, "value", value)
+
+    def validate_payload(self, raw: object) -> None:
+        if not isinstance(raw, tuple):
+            raise TypeError(f"Ожидался tuple для {self.type.id}, получено {type(raw).__name__}")
+
+        element_type = self.type.element_type
+        for item in raw:
+            if not isinstance(item, Value) or not item.type.is_a(element_type):
+                raise TypeError(f"Элемент {item!r} несовместим с типом {element_type.id}")
 
 
 @dataclass(frozen=True, eq=False, init=False)
 class CustomValue(Value):
-    """
-    Объект предметной области: экземпляр CustomType с id, значениями и связями.
-    Сравнение и хэширование идут по паре (id, type.id).
-    """
+    """Экземпляр CustomType с идентификатором, значениями и связями."""
 
     id: ObjectId
     type: CustomType
@@ -38,43 +77,45 @@ class CustomValue(Value):
         values: Mapping[str, Value | None] | None = None,
         links: Mapping[str, Iterable[ObjectId]] | None = None,
     ) -> None:
-        resolved_values = self._resolve_values(type, values or {})
+        if not isinstance(type, CustomType):
+            raise TypeError("Для CustomValue требуется CustomType")
+
+        object.__setattr__(self, "type", type)
+
+        provided_values = {} if values is None else values
+        self.validate_payload(provided_values)
+        resolved_values = self._resolve_values(provided_values)
         frozen_links = MappingProxyType(
             {name: tuple(targets) for name, targets in (links or {}).items()}
         )
 
         object.__setattr__(self, "id", id)
-        object.__setattr__(self, "type", type)
         object.__setattr__(self, "value", MappingProxyType(resolved_values))
         object.__setattr__(self, "links", frozen_links)
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, CustomValue):
-            return NotImplemented
-        return (self.id, self.type.id) == (other.id, other.type.id)
+    def validate_payload(self, raw: object) -> None:
+        if not isinstance(raw, Mapping):
+            raise TypeError(f"Ожидалось отображение параметров для {self.type.id!r}")
 
-    def __hash__(self) -> int:
-        return hash((self.id, self.type.id))
+        for parameter_id, value in raw.items():
+            parameter = self.type.parameters.get(parameter_id)
+            if parameter is None:
+                raise KeyError(f"Неизвестный параметр {self.type.id}.{parameter_id}")
+            if value is None:
+                continue
+            if not isinstance(value, Value):
+                raise TypeError(f"Параметр {self.type.id}.{parameter_id} должен содержать Value")
 
-    @staticmethod
-    def _resolve_values(
-        object_type: CustomType, provided_values: Mapping[str, Value | None]
-    ) -> dict[str, Value]:
-        for parameter_id in provided_values:
-            if parameter_id not in object_type.parameters:
-                raise KeyError(f"Неизвестный параметр {object_type.id}.{parameter_id}")
+            parameter.validate_value_type(value)
 
+    def _resolve_values(self, provided_values: Mapping[str, Value | None]) -> dict[str, Value]:
         resolved_values: dict[str, Value] = {}
-        for parameter_id, parameter in object_type.parameters.items():
-            value = provided_values.get(parameter_id)
-            if value is not None:
-                parameter.validate_value_type(value)
-            elif parameter_id not in provided_values:
-                value = parameter.default
+        for parameter_id, parameter in self.type.parameters.items():
+            value = provided_values.get(parameter_id, parameter.default)
 
             if value is not None:
                 resolved_values[parameter_id] = value
             elif isinstance(parameter.type, ListType):
-                resolved_values[parameter_id] = Value(parameter.type, ())
+                resolved_values[parameter_id] = ListValue((), element_type=parameter.type.element_type)
 
         return resolved_values

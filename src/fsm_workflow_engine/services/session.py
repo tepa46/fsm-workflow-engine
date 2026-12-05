@@ -8,9 +8,8 @@ from typing import Any
 
 from ..audit import AuditLog, CompositeAuditLog, JsonLinesLog, LogEntry, MemoryLog
 from ..domain.configuration import ParsedConfig
-from ..domain.objects import CustomValue, ListType, ObjectId, Value
-from ..domain.processes import ProcessInstance
-from ..domain.users import Role, User
+from ..domain.objects import CustomValue, ListValue, ObjectId, Value
+from ..domain.processes import ProcessInstance, Role, User
 from ..engine import (
     ActionPreview,
     CanStartCommand,
@@ -227,7 +226,7 @@ def _serialize_value(val: Value) -> Any:
             "class_id": val.type.id,
             "values": {k: _serialize_value(v) for k, v in val.value.items()},
         }
-    if isinstance(val.type, ListType) and isinstance(val.value, tuple):
+    if isinstance(val, ListValue):
         return [_serialize_value(item) for item in val.value]
     if isinstance(val.value, Decimal):
         return str(val.value)

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from ..objects import CustomValue, ListType, Parameter, Value
+from ..objects import CustomValue, ListValue, Parameter, Value
 
 ComparisonOperator = Callable[[Any, Any], bool]
 
@@ -17,7 +17,7 @@ class ValueCheck(ABC):
 @dataclass(frozen=True)
 class Filled(ValueCheck):
     def matches(self, value: Value, parameter: Parameter) -> bool:
-        return not isinstance(value.type, ListType) or bool(value.value)
+        return not isinstance(value, ListValue) or bool(value.value)
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class Comparison(ValueCheck):
         match value:
             case CustomValue(id=left):
                 right = right.id if isinstance(right, CustomValue) else right
-            case Value(type=ListType(), value=items):
+            case ListValue(value=items):
                 left = len(items)
             case _:
                 left = value.value

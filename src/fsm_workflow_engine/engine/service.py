@@ -6,8 +6,7 @@ from uuid import uuid4
 
 from ..audit import AuditLog, LogEntry
 from ..domain.objects import CustomValue, ObjectId
-from ..domain.processes import ProcessTemplate
-from ..domain.users import User
+from ..domain.processes import ProcessTemplate, User
 from ..evaluation import ConditionEvaluator
 from ._runtime import ProcessEngine
 from .commands import OperationCommand, QueryCommand, _DeliverEventCommand

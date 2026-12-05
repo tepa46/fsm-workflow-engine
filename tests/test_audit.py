@@ -6,8 +6,7 @@ import pytest
 from fsm_workflow_engine import ParsedConfig, WorkflowSession
 from fsm_workflow_engine.audit import JsonLinesLog, LogEntry
 from fsm_workflow_engine.domain.objects import CustomType, CustomValue, ObjectId
-from fsm_workflow_engine.domain.processes import ProcessTemplate, State
-from fsm_workflow_engine.domain.users import Role, User
+from fsm_workflow_engine.domain.processes import ProcessTemplate, Role, State, User
 from fsm_workflow_engine.engine import ProcessService, RunActionCommand, StartProcessCommand
 from fsm_workflow_engine.evaluation import ConditionEvaluator
 

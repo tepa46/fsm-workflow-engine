@@ -22,16 +22,16 @@ from fsm_workflow_engine.domain.objects import (
     CustomType,
     CustomValue,
     DECIMAL,
+    GroundValue,
     INTEGER,
     ListType,
+    ListValue,
     Max,
     Min,
     ObjectId,
     Parameter,
-    Value,
 )
-from fsm_workflow_engine.domain.processes import Action, ProcessTemplate, State, Transition
-from fsm_workflow_engine.domain.users import User
+from fsm_workflow_engine.domain.processes import Action, ProcessTemplate, State, Transition, User
 from fsm_workflow_engine.engine import (
     CanStartCommand,
     CanStartResult,
@@ -62,7 +62,15 @@ def workflow():
     )
     item = CustomType(
         "order_item", "Позиция",
-        [Parameter("quantity", "Количество", INTEGER, default=Value(INTEGER, 1), constraints=(Min(1),))],
+        [
+            Parameter(
+                "quantity",
+                "Количество",
+                INTEGER,
+                default=GroundValue(1, ground_type=INTEGER),
+                constraints=(Min(1),),
+            ),
+        ],
     )
     items_type = ListType(item)
     order = CustomType(
@@ -71,7 +79,7 @@ def workflow():
         [
             Parameter("amount", "Сумма заказа", DECIMAL, constraints=(Min(100), Max(500))),
             Parameter("items", "Позиции", items_type),
-            Parameter("urgent", "Срочный", INTEGER, default=Value(INTEGER, 1)),
+            Parameter("urgent", "Срочный", INTEGER, default=GroundValue(1, ground_type=INTEGER)),
             Parameter("hold", "Приостановлен", INTEGER),
         ],
         parent=base,
@@ -79,7 +87,10 @@ def workflow():
     item_obj = CustomValue(ObjectId("item-1"), item)
     obj = CustomValue(
         ORDER_ID, order,
-        {"amount": Value(DECIMAL, Decimal("200")), "items": Value(items_type, (item_obj,))},
+        {
+            "amount": GroundValue(Decimal("200"), ground_type=DECIMAL),
+            "items": ListValue((item_obj,), element_type=item),
+        },
     )
     states = {
         state_id: State(state_id, state_id, roles=frozenset({role}), is_final=state_id == "done")
@@ -348,8 +359,8 @@ def test_template_is_selected_by_exact_class(workflow, audit):
 def test_inherited_range_and_negated_alternative(workflow, audit, hold, expected, after):
     obj, template = workflow
     values = dict(obj.value)
-    values["amount"] = Value(DECIMAL, Decimal("50"))
-    values["hold"] = Value(INTEGER, hold) if hold is not None else None
+    values["amount"] = GroundValue(Decimal("50"), ground_type=DECIMAL)
+    values["hold"] = GroundValue(hold, ground_type=INTEGER) if hold is not None else None
     service = make_service((CustomValue(obj.id, obj.type, values), template), audit)
     enter_composition(service)
 

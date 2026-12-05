@@ -22,15 +22,16 @@ from fsm_workflow_engine.domain.objects import (
     CustomType,
     CustomValue,
     DECIMAL,
+    GroundValue,
     INTEGER,
     ListType,
+    ListValue,
     Max,
     Min,
     MinQuantity,
     ObjectId,
     Parameter,
     STRING,
-    Value,
 )
 
 
@@ -51,24 +52,24 @@ def order_data():
         "Заказ",
         [
             Parameter("amount", "Сумма", DECIMAL, constraints=(Min(0), Max(1))),
-            Parameter("note", "Комментарий", STRING, default=Value(STRING, "по умолчанию")),
+            Parameter("note", "Комментарий", STRING, default=GroundValue("по умолчанию", ground_type=STRING)),
             Parameter("code", "Код", STRING),
             Parameter("discount", "Скидка", INTEGER),
             Parameter("items", "Позиции", items, constraints=(MinQuantity(2),)),
             Parameter("main_item", "Основная позиция", base_item),
         ],
     )
-    regular = CustomValue(ObjectId("regular-1"), base_item, {"quantity": Value(INTEGER, 5)})
-    bulk = CustomValue(ObjectId("bulk-1"), bulk_item, {"quantity": Value(INTEGER, 5)})
+    regular = CustomValue(ObjectId("regular-1"), base_item, {"quantity": GroundValue(5, ground_type=INTEGER)})
+    bulk = CustomValue(ObjectId("bulk-1"), bulk_item, {"quantity": GroundValue(5, ground_type=INTEGER)})
     obj = CustomValue(
         ObjectId("order-1"),
         order,
         {
-            "amount": Value(DECIMAL, Decimal("0.1")),
+            "amount": GroundValue(Decimal("0.1"), ground_type=DECIMAL),
             "note": None,
-            "code": Value(STRING, ""),
-            "discount": Value(INTEGER, 0),
-            "items": Value(items, (regular, bulk)),
+            "code": GroundValue("", ground_type=STRING),
+            "discount": GroundValue(0, ground_type=INTEGER),
+            "items": ListValue((regular, bulk), element_type=base_item),
             "main_item": bulk,
         },
     )
@@ -145,8 +146,8 @@ def test_satisfies_constraints_checks_arbitrary_parameter_rules():
     item_type = CustomType(
         "item", "Позиция", [Parameter("quantity", "Количество", INTEGER, constraints=(SquarePlusOne(),))]
     )
-    valid = CustomValue(ObjectId("valid"), item_type, {"quantity": Value(INTEGER, 5)})
-    invalid = CustomValue(ObjectId("invalid"), item_type, {"quantity": Value(INTEGER, 6)})
+    valid = CustomValue(ObjectId("valid"), item_type, {"quantity": GroundValue(5, ground_type=INTEGER)})
+    invalid = CustomValue(ObjectId("invalid"), item_type, {"quantity": GroundValue(6, ground_type=INTEGER)})
     predicate = ParameterPredicate("quantity", SatisfiesConstraints())
 
     assert predicate.evaluate(valid)

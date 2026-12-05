@@ -6,9 +6,7 @@ from functools import partial
 from types import MappingProxyType
 
 from ..domain.objects import CustomValue, ObjectId
-from ..domain.objects.messages import ProcessEvent
-from ..domain.processes import ProcessInstance, ProcessTemplate, Transition
-from ..domain.users import User
+from ..domain.processes import ProcessEvent, ProcessInstance, ProcessTemplate, Transition, User
 from ..evaluation import ConditionEvaluator
 from .results import (
     AcceptedResult,

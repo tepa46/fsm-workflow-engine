@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from ..domain.objects import ObjectId
-from ..domain.objects.messages import ProcessEvent
+from ..domain.processes import ProcessEvent
 from .results import CanStartResult, ListActionsResult, ListInstancesResult, OperationResult, Result
 
 if TYPE_CHECKING:

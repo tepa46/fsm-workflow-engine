@@ -15,7 +15,7 @@
 | Сторона | Модули | Классы / сущности (основа UML) | Ответственность |
 |---|---|---|---|
 | **Объекты** | `domain/objects/` | `Type`, `Value`, `CustomValue`, `CustomType`, `Parameter`, `Constraint` | Типы и значения, наследование параметров, состав и ограничения. |
-| **Процессы и пользователи** | `domain/processes/`, `domain/users.py` | `Role`, `User`, `State`, `Transition`, `ProcessTemplate`, `ProcessInstance` | Шаблоны, описание переходов и состояние экземпляров. |
+| **Процессы** | `domain/processes/` | `Role`, `User`, `State`, `Transition`, `ProcessTemplate`, `ProcessInstance`, `ProcessEvent` | Шаблоны, переходы, состояние экземпляров, события и права участников процессов. |
 | **Условия** | `domain/conditions/`, `evaluation/` | `Expression`, предикаты, `ValueCheck`, `ConditionConfig`, `ConditionEvaluator` | Выражения определены в домене. Пакет `evaluation` содержит реестр функций и вычислитель условий для движка. |
 | **Парсер** | `parser/parser.py`, `domain/configuration.py` | `load_config_yaml`, `ParsedConfig` | Парсер читает YAML, разрешает ссылки и возвращает собранную конфигурацию. |
 | **Движок** | `engine/_runtime.py`, `engine/results.py` | `ProcessEngine`, `Result`, `OperationResult`, `ActionPreview` | Хранение экземпляров, проверка ролей, выполнение и предпросмотр переходов. |
@@ -47,51 +47,11 @@ flowchart LR
 
 ---
 
-## 3. Черновой контракт отдельного сервиса `ServiceFSM`
+## 3. События процессов
 
-Эскиз самостоятельного сервиса с FIFO-очередью (`collections.deque`) и настраиваемым в рантайме конечным автоматом. Модель `ServiceMessage` находится в `domain/objects/messages.py`. В текущей реализации команды вызывают `ProcessEngine.start()` и `ProcessEngine.act()`.
+`EmitRule` в переходе задаёт имя события и связь с получателями. При выполнении перехода движок формирует по одному `ProcessEvent` на получателя. Модель в `domain/processes/event.py` хранит имя события и идентификаторы источника и получателя.
 
-### API `ServiceFSM`
-
-```python
-class ServiceFSM:
-    def __init__(self, initial_state: str, audit_log: AuditLog | None = None) -> None: ...
-
-    # Динамическая настройка автомата и обработчиков
-    def add_state(self, state: str, *, final: bool = False) -> None: ...
-    def add_transition(
-        self,
-        from_state: str,
-        event: str,
-        to_state: str | None = None,      # None => остаться в from_state
-        *,
-        predicate: Callable[[Mapping[str, Any], ServiceFSM], bool] | None = None,
-    ) -> None: ...
-    def register_handler(
-        self,
-        event: str,
-        handler: Callable[[Mapping[str, Any], ServiceFSM], Any],
-    ) -> None: ...
-
-    # Работа с очередью сообщений (FIFO)
-    def enqueue(self, message: ServiceMessage | Mapping[str, Any]) -> None: ...
-    def process_next(self) -> LogEntry | None: ...
-    def drain(self) -> list[LogEntry]: ...
-
-```
-
-### Правила обработки одного сообщения `ServiceMessage(event, payload)`
-
-1. Извлечь очередное сообщение из FIFO-очереди (если очередь пуста — вернуть `None`).
-2. Если текущее состояние помечено `final=True` — отклонить (`result="rejected"`), состояние не менять.
-3. Найти переходы из `(current_state, event)`, для которых `predicate` (если задан) возвращает `True`:
-* `0` подходящих → `result="rejected"`, состояние не менять;
-* `2+` подходящих → `result="error"` (неоднозначность), состояние не менять;
-* `1` подходящий → выполнить шаг.
-
-
-4. Вызвать зарегистрированный `handler(message.payload, self)` (если он зарегистрирован для `event`). При исключении внутри обработчика — зафиксировать `result="error"` с текстом причины и **не менять** состояние сервиса.
-5. При успешном выполнении перевести сервис в `to_state` (если задан) и записать `LogEntry` в `AuditLog`.
+`ProcessService.execute(command)` принимает команду или запрос. Порождённые движком события сервис доставляет через внутреннюю FIFO-очередь. Порядок доставки и записи аудита описан в разделе 6.
 
 ---
 
@@ -99,11 +59,11 @@ class ServiceFSM:
 
 ### 4.1. Типы и значения
 
-* В пакете `domain/objects/` модуль `types.py` определяет типы и объявления параметров. `values.py` содержит значения, экземпляры пользовательских классов и `ObjectId`. `constraints.py` содержит ограничения параметров.
+* В пакете `domain/objects/` модуль `types.py` определяет типы и их совместимость, а `parameter.py` — модель параметра. Реализации `Value` в `values.py` проверяют содержимое при создании. `constraints.py` содержит ограничения параметров.
 * Примитивы: `INTEGER`, `DECIMAL`, `STRING`, списки: `ListType(element_type)`.
 * Пользовательский класс: `CustomType(id, title, parameters, parent=...)`. Пользовательские классы с одинаковым идентификатором равны и имеют одинаковый хэш.
-* Значения: `Value(INTEGER, 10)`, `Value(DECIMAL, Decimal("15000.00"))`, `Value(STRING, "6204")`, списки — `Value(ListType(item_t), (item_1, item_2))`.
-* Объект предметной области: `CustomValue(ObjectId("order-1"), supply_order_t, values={...}, links={"customer": [ObjectId("company-1")]})`. Сравнение и хэширование по `(self.id, self.type.id)`.
+* `Value` — абстрактный класс значений. Примитивы создаются с явным типом, например `GroundValue(10, ground_type=INTEGER)`. Списки принимают кортеж значений и обязательный тип элементов, например `ListValue((item_1, item_2), element_type=item_t)` или `ListValue((), element_type=item_t)`.
+* Объект предметной области: `CustomValue(ObjectId("order-1"), supply_order_t, values={...}, links={"customer": [ObjectId("company-1")]})`. Реестр объектов и связи используют `ObjectId`.
 
 ### 4.2. Контекст выполнения в `ProcessEngine`
 

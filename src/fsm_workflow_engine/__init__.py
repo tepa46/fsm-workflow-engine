@@ -2,9 +2,8 @@
 
 from .audit import AuditLog, JsonLinesLog, LogEntry, MemoryLog
 from .domain.configuration import ParsedConfig
-from .domain.objects import CustomValue, ListType, ObjectId, Value
-from .domain.processes import Action, ProcessInstance, ProcessTemplate, State
-from .domain.users import Role, User
+from .domain.objects import CustomValue, GroundValue, ListType, ListValue, ObjectId, Value
+from .domain.processes import Action, ProcessInstance, ProcessTemplate, Role, State, User
 from .engine import ActionPreview, ProcessService
 from .evaluation import ConditionConfig, ConditionEvaluator
 from .parser import ConfigParseError, load_config, load_config_yaml
@@ -18,8 +17,10 @@ __all__ = [
     "ConditionEvaluator",
     "ConfigParseError",
     "CustomValue",
+    "GroundValue",
     "JsonLinesLog",
     "ListType",
+    "ListValue",
     "LogEntry",
     "MemoryLog",
     "ObjectId",
