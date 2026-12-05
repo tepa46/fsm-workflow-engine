@@ -1,0 +1,72 @@
+classes:
+  - id: order
+    title: Заказ на поставку
+    parameters:
+      - id: amount
+        title: Сумма
+        type: integer
+        constraints: {min: 1, max: 100000}
+  - id: company
+    title: Заказчик
+
+objects:
+  - id: order-1
+    class: order
+    values: {amount: 5000}
+    links: {customer: [company-1]}
+  - id: company-1
+    class: company
+    links: {orders: [order-1]}
+
+roles:
+  - {id: manager, title: Менеджер}
+  - {id: reviewer, title: Проверяющий}
+
+users:
+  - {id: ivanov, name: Иванов, roles: [manager]}
+  - {id: petrov, name: Петров, roles: [reviewer]}
+
+processes:
+  - id: order_flow
+    title: Подготовка заказа
+    class: order
+    create_roles: [manager]
+    initial_state: preparing
+    states:
+      - {id: preparing, title: Подготовка, roles: [manager]}
+      - {id: ready, title: Готов к подтверждению, roles: [manager]}
+      - {id: done, title: Подтверждён, is_final: true}
+    actions:
+      - {id: submit, title: Передать на подтверждение}
+      - {id: confirm, title: Подтвердить}
+      - {id: return, title: Вернуть}
+    predicates:
+      - {id: amount_valid, kind: param, path: amount, operator: satisfies_constraints}
+      - {id: verified, kind: process, link: customer, field: state, operator: '=', value: verified, aggregate: all}
+      - {id: approved, kind: process, link: customer, field: last_action, operator: '=', value: approve, aggregate: all}
+    transitions:
+      - from: preparing
+        action: submit
+        to: ready
+        condition: &submission [[{predicate: amount_valid}, {predicate: verified}, {predicate: approved}]]
+      - {from: ready, action: confirm, to: done, condition: *submission}
+      - {from: ready, action: return, to: preparing}
+      - {from: ready, on_event: customer_changed, source_link: customer, to: preparing}
+
+  - id: company_flow
+    title: Проверка заказчика
+    class: company
+    create_roles: [reviewer]
+    initial_state: checking
+    states:
+      - {id: checking, title: На проверке, roles: [reviewer]}
+      - {id: verified, title: Проверен, roles: [reviewer]}
+    actions:
+      - {id: approve, title: Одобрить}
+      - {id: revise, title: Назначить повторную проверку}
+    transitions:
+      - {from: checking, action: approve, to: verified}
+      - from: verified
+        action: revise
+        to: checking
+        emit: [{event: customer_changed, to_link: orders}]

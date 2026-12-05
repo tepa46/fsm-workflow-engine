@@ -12,9 +12,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Label, Log, Static
 
 from ..audit import LogEntry
-from ..objects import ObjectId
+from ..domain.objects import ObjectId
 from ..parser import ConfigParseError
-from ..services import ActionAvailability, ObjectSummary, WorkflowSession
+from ..services import ObjectSummary, WorkflowSession
 
 # --- 1. Msg (события / команды цикла tea) ---
 
@@ -382,8 +382,10 @@ class WorkflowTeaApp(App[None]):
         oid = self._model.current_object_id
         if uid is None or oid is None:
             return
+        offset = len(self._session.entries)
         entry = self._session.start_process(uid, oid)
-        self._append_log_entry(entry)
+        for record in self._session.entries[offset:]:
+            self._append_log_entry(record)
         self._model = replace(
             self._model,
             status_text=self._format_entry_status(entry),
@@ -396,8 +398,10 @@ class WorkflowTeaApp(App[None]):
         oid = self._model.current_object_id
         if uid is None or oid is None:
             return
+        offset = len(self._session.entries)
         entry = self._session.run_action(uid, oid, message.action_id)
-        self._append_log_entry(entry)
+        for record in self._session.entries[offset:]:
+            self._append_log_entry(record)
         self._model = replace(
             self._model,
             status_text=self._format_entry_status(entry),
@@ -546,7 +550,7 @@ class WorkflowTeaApp(App[None]):
             if uid is None or not summary.running:
                 return
 
-            actions: list[ActionAvailability] = self._session.list_actions(uid, oid)
+            actions = self._session.list_actions(uid, oid)
             new_buttons: list[Button] = []
             for item in actions:
                 targets = ",".join(item.target_states) if item.target_states else "?"
@@ -569,8 +573,11 @@ class WorkflowTeaApp(App[None]):
         log_widget = self.query_one("#audit-log", Log)
         transition = f"{entry.state_before or '-'} -> {entry.state_after or '-'}"
         reason_part = f" | reason: {entry.reason}" if entry.reason else ""
+        actor = f"user={entry.user or '-'}"
+        if entry.entry_type == "event":
+            actor = f"event={entry.event_name} from={entry.source_object} caused_by={entry.caused_by}"
         log_widget.write_line(
-            f"[{entry.result.upper()}] user={entry.user or '-'} obj={entry.object_id or '-'} ({transition}){reason_part}"
+            f"[{entry.result.upper()}] id={entry.id} {actor} obj={entry.object_id} ({transition}){reason_part}"
         )
 
     @staticmethod

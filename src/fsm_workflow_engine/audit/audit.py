@@ -28,9 +28,34 @@ class LogEntry:
         if self.command is not None:
             object.__setattr__(self, "command", MappingProxyType(dict(self.command)))
 
+    def to_dict(self) -> dict[str, Any]:
+        data = {
+            "id": self.id,
+            "entry_type": self.entry_type,
+            "result": self.result,
+            "user": self.user,
+            "object_id": self.object_id,
+            "state_before": self.state_before,
+            "state_after": self.state_after,
+            "reason": self.reason,
+            "command": dict(self.command) if self.command is not None else None,
+        }
+        if self.entry_type == "event":
+            data.update(event_name=self.event_name, source_object=self.source_object, caused_by=self.caused_by)
+        return data
+
 
 class AuditLog(Protocol):
     def record(self, entry: LogEntry) -> None: ...
+
+
+class CompositeAuditLog:
+    def __init__(self, *sinks: AuditLog) -> None:
+        self._sinks = sinks
+
+    def record(self, entry: LogEntry) -> None:
+        for sink in self._sinks:
+            sink.record(entry)
 
 
 class MemoryLog:

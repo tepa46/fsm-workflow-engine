@@ -1,8 +1,9 @@
 from collections.abc import Mapping
 
-from ..objects import CustomValue
+from ..domain.conditions import Aggregate, ComparisonOperator, Expression
+from ..domain.conditions.expressions import EMPTY_CONTEXT, ProcessContext
+from ..domain.objects import CustomValue
 from .config import ConditionConfig
-from .expressions import Aggregate, ComparisonOperator, Expression
 
 
 class ConditionEvaluator:
@@ -14,5 +15,5 @@ class ConditionEvaluator:
     ) -> None:
         self.config = ConditionConfig(aggregators=aggregators or {}, operators=operators or {})
 
-    def evaluate(self, condition: Expression, obj: CustomValue) -> bool:
-        return condition.evaluate(obj)
+    def evaluate(self, condition: Expression, obj: CustomValue, processes: ProcessContext = EMPTY_CONTEXT) -> bool:
+        return condition.evaluate(obj, processes)

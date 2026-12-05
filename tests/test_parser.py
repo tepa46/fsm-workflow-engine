@@ -3,28 +3,29 @@ from decimal import Decimal
 from pathlib import Path
 import pytest
 
-from fsm_workflow_engine.evaluation import (
+from fsm_workflow_engine.domain.conditions import (
     Always,
     And,
-    ConditionEvaluator,
     Not,
     Or,
-    ProcessPredicate,
 )
-from fsm_workflow_engine.objects import (
+from fsm_workflow_engine.domain.configuration import ParsedConfig
+from fsm_workflow_engine.domain.objects import (
     CustomValue,
     DECIMAL,
+    GroundValue,
     INTEGER,
     ListType,
+    ListValue,
     Max,
     MaxQuantity,
     Min,
     MinQuantity,
     ObjectId,
     STRING,
-    Value,
 )
-from fsm_workflow_engine.parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
+from fsm_workflow_engine.evaluation import ConditionEvaluator
+from fsm_workflow_engine.parser import ConfigParseError, load_config, load_config_yaml
 from fsm_workflow_engine.services import WorkflowSession
 
 
@@ -216,7 +217,7 @@ class TestParserSuccess:
         assert supply.is_a(base)
         assert base.parameters["total_amount"].constraints == (Min(Decimal("0")), Max(Decimal("10000000")))
         assert supply.parameters["total_amount"].constraints == (Min(Decimal("100")), Max(Decimal("1000000")))
-        assert base.parameters["comment"].default == Value(STRING, "Без комментариев")
+        assert base.parameters["comment"].default == GroundValue("Без комментариев", ground_type=STRING)
         assert supply.parameters["comment"].default is None
         assert supply.parameters["items"].type == ListType(cfg.classes["order_item"])
         assert supply.parameters["items"].constraints == (MinQuantity(1), MaxQuantity(50))
@@ -234,11 +235,11 @@ class TestParserSuccess:
         item2 = cfg.objects[ObjectId("item-2")]
         order1 = cfg.objects[ObjectId("order-1")]
 
-        assert item1.value["sku"] == Value(STRING, "6204-2RS")
-        assert item1.value["quantity"] == Value(INTEGER, 10)
-        assert item2.value["quantity"] == Value(INTEGER, 1)
+        assert item1.value["sku"] == GroundValue("6204-2RS", ground_type=STRING)
+        assert item1.value["quantity"] == GroundValue(10, ground_type=INTEGER)
+        assert item2.value["quantity"] == GroundValue(1, ground_type=INTEGER)
 
-        assert order1.value["total_amount"] == Value(DECIMAL, Decimal("15000.5"))
+        assert order1.value["total_amount"] == GroundValue(Decimal("15000.5"), ground_type=DECIMAL)
         assert "comment" not in order1.value
         assert order1.value["items"].value == (item1, item2)
         assert order1.links["customer"] == (ObjectId("item-1"),)
@@ -269,7 +270,7 @@ class TestParserSuccess:
             ],
         }
         cfg = load_config(raw)
-        assert cfg.objects[ObjectId("m-zero")].value["i"] == Value(INTEGER, 0)
+        assert cfg.objects[ObjectId("m-zero")].value["i"] == GroundValue(0, ground_type=INTEGER)
         assert cfg.objects[ObjectId("m-zero")].links == {}
         assert isinstance(cfg.objects[ObjectId("m-empty")], CustomValue)
 
@@ -307,7 +308,7 @@ class TestParserSuccess:
         )
         cfg = load_config(raw)
         order_small = cfg.objects[ObjectId("order-small")]
-        assert order_small.value["total_amount"] == Value(DECIMAL, Decimal("5"))
+        assert order_small.value["total_amount"] == GroundValue(Decimal("5"), ground_type=DECIMAL)
         assert order_small.value["items"].value == ()
 
     def test_parses_roles_users_and_process_templates(self):
@@ -463,7 +464,7 @@ class TestParserSuccess:
         assert predicate.evaluate(config.objects[ObjectId("order-1")])
         assert compared == [10]
 
-    def test_related_process_predicate_is_loaded_as_metadata(self):
+    def test_related_process_predicate_rejects_action_when_target_is_not_running(self):
         raw = _base_config()
         proc = raw["processes"][0]
         proc["predicates"].append({
@@ -473,11 +474,9 @@ class TestParserSuccess:
         proc["transitions"][0]["condition"] = [[{"predicate": "verified"}]]
 
         session = WorkflowSession.from_dict(raw)
-        template = session.config.templates["supply_order"]
-        assert template.predicates["verified"] == ProcessPredicate("customer", "state", "=", "verified", "all")
         assert session.start_process("ivanov", "order-1").result == "accepted"
         result = session.run_action("ivanov", "order-1", "submit")
-        assert result.result == "error"
+        assert result.result == "rejected"
         assert result.state_before == result.state_after == "registration"
 
     @pytest.mark.parametrize(
@@ -534,9 +533,17 @@ objects:
             encoding="utf-8",
         )
         cfg = load_config_yaml(yaml_file)
-        outer = cfg.objects[ObjectId("g-1")].value["matrix"].value
-        assert outer[0].value == (Value(INTEGER, 1), Value(INTEGER, 2))
-        assert outer[1].value == ()
+        matrix = cfg.objects[ObjectId("g-1")].value["matrix"]
+        row_type = ListType(INTEGER)
+        items = (GroundValue(1, ground_type=INTEGER), GroundValue(2, ground_type=INTEGER))
+        assert matrix == ListValue(
+            (
+                ListValue(items, element_type=INTEGER),
+                ListValue((), element_type=INTEGER),
+            ),
+            element_type=row_type,
+        )
+        assert matrix.type == ListType(row_type)
 
 
 class TestParserValidationErrors:

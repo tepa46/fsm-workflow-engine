@@ -1,5 +1,6 @@
 """Сессия исполнения процессов для пользовательских интерфейсов."""
 
-from .session import ActionAvailability, ObjectSummary, WorkflowSession
+from .session import WorkflowSession
+from .views import ObjectSummary
 
-__all__ = ["ActionAvailability", "ObjectSummary", "WorkflowSession"]
+__all__ = ["ObjectSummary", "WorkflowSession"]

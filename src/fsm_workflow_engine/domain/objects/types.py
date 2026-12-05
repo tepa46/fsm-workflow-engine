@@ -5,36 +5,32 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from .constraints import Constraint
-    from .values import Value
+from .parameter import Parameter
+
 
 @dataclass(frozen=True)
 class Type(ABC):
     id: str
     title: str = field(compare=False)
 
-    def is_a(self, ancestor: Type) -> bool:
-        return self == ancestor
-
     @abstractmethod
-    def validate_payload(self, raw: object) -> None: ...
+    def is_a(self, ancestor: Type) -> bool: ...
 
 
 _PYTHON_TYPES = {"integer": int, "decimal": Decimal, "string": str}
 
 
 class GroundType(Type):
-    def validate_payload(self, raw: object) -> None:
+    def is_a(self, ancestor: Type) -> bool:
+        return self == ancestor
+
+    def python_type(self) -> type:
         python_type = _PYTHON_TYPES.get(self.id)
         if python_type is None:
             raise TypeError(f"Неизвестный примитивный тип {self.id!r}")
-        if not isinstance(raw, python_type) or isinstance(raw, bool):
-            raise TypeError(f"Ожидалось {python_type.__name__} для {self.id}, получено {type(raw).__name__}")
-        if isinstance(raw, Decimal) and not raw.is_finite():
-            raise ValueError("Бесконечность и NaN недопустимы для DECIMAL")
+
+        return python_type
 
 
 INTEGER = GroundType("integer", "Целое число")
@@ -52,46 +48,6 @@ class ListType(Type):
 
     def is_a(self, ancestor: Type) -> bool:
         return isinstance(ancestor, ListType) and self.element_type.is_a(ancestor.element_type)
-
-    def validate_payload(self, raw: object) -> None:
-        from .values import Value
-
-        if not isinstance(raw, tuple):
-            raise TypeError(f"Ожидался tuple для {self.id}, получено {type(raw).__name__}")
-
-        for item in raw:
-            if not isinstance(item, Value) or not item.type.is_a(self.element_type):
-                raise TypeError(f"Элемент {item!r} несовместим с типом {self.element_type.id}")
-
-
-@dataclass(frozen=True)
-class Parameter:
-    id: str
-    title: str
-    type: Type
-    default: Value | None = None
-    constraints: tuple[Constraint, ...] = ()
-
-    def __post_init__(self) -> None:
-        frozen_constraints = tuple(self.constraints)
-        for constraint in frozen_constraints:
-            if not constraint.supports(self.type):
-                raise TypeError(
-                    f"Ограничение {type(constraint).__name__} не применимо "
-                    f"к типу {self.type.id} параметра {self.id!r}"
-                )
-
-        if self.default is not None:
-            self.validate_value_type(self.default)
-
-        object.__setattr__(self, "constraints", frozen_constraints)
-
-    def validate_value_type(self, value: Value) -> None:
-        if not value.type.is_a(self.type):
-            raise TypeError(
-                f"Значение типа {value.type.id} несовместимо "
-                f"с типом параметра {self.id} ({self.type.id})"
-            )
 
 
 @dataclass(frozen=True, init=False, eq=False)
@@ -135,9 +91,6 @@ class CustomType(Type):
         object.__setattr__(self, "parent", parent)
         object.__setattr__(self, "declared_parameters", MappingProxyType(declared))
         object.__setattr__(self, "parameters", MappingProxyType(effective))
-
-    def validate_payload(self, raw: object) -> None:
-        raise TypeError("Для пользовательского типа создавайте CustomValue")
 
     def is_a(self, ancestor: Type) -> bool:
         """Проверяет принадлежность к указанному типу по цепочке родителей."""

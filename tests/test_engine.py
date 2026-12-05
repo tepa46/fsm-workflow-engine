@@ -1,49 +1,51 @@
 import operator
-from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal
 from functools import partial
 
 import pytest
 
 from fsm_workflow_engine.audit import MemoryLog
-from fsm_workflow_engine.engine import (
-    AcceptedResult,
-    Action,
-    ErrorResult,
-    ProcessEngine,
-    ProcessService,
-    ProcessTemplate,
-    RejectedResult,
-    RunActionCommand,
-    StartProcessCommand,
-    State,
-    Transition,
-    User,
-)
-from fsm_workflow_engine.evaluation import (
+from fsm_workflow_engine.domain.conditions import (
     Always,
     And,
     CollectionPredicate,
     Comparison,
-    ConditionEvaluator,
     Filled,
     Not,
     Or,
     ParameterPredicate,
     SatisfiesConstraints,
 )
-from fsm_workflow_engine.objects import (
+from fsm_workflow_engine.domain.objects import (
     CustomType,
     CustomValue,
     DECIMAL,
+    GroundValue,
     INTEGER,
     ListType,
+    ListValue,
     Max,
     Min,
     ObjectId,
     Parameter,
-    Value,
 )
+from fsm_workflow_engine.domain.processes import Action, ProcessTemplate, State, Transition, User
+from fsm_workflow_engine.engine import (
+    CanStartCommand,
+    CanStartResult,
+    ListActionsCommand,
+    ListActionsResult,
+    ListInstancesCommand,
+    ListInstancesResult,
+    ProcessService,
+    RunActionCommand,
+    StartProcessCommand,
+)
+from fsm_workflow_engine.engine._runtime import ProcessEngine
+from fsm_workflow_engine.engine.results import AcceptedResult, ErrorResult, RejectedResult
+from fsm_workflow_engine.evaluation import ConditionEvaluator
 
 ORDER_ID = ObjectId("order-1")
 USERS = {
@@ -60,7 +62,15 @@ def workflow():
     )
     item = CustomType(
         "order_item", "Позиция",
-        [Parameter("quantity", "Количество", INTEGER, default=Value(INTEGER, 1), constraints=(Min(1),))],
+        [
+            Parameter(
+                "quantity",
+                "Количество",
+                INTEGER,
+                default=GroundValue(1, ground_type=INTEGER),
+                constraints=(Min(1),),
+            ),
+        ],
     )
     items_type = ListType(item)
     order = CustomType(
@@ -69,7 +79,7 @@ def workflow():
         [
             Parameter("amount", "Сумма заказа", DECIMAL, constraints=(Min(100), Max(500))),
             Parameter("items", "Позиции", items_type),
-            Parameter("urgent", "Срочный", INTEGER, default=Value(INTEGER, 1)),
+            Parameter("urgent", "Срочный", INTEGER, default=GroundValue(1, ground_type=INTEGER)),
             Parameter("hold", "Приостановлен", INTEGER),
         ],
         parent=base,
@@ -77,7 +87,10 @@ def workflow():
     item_obj = CustomValue(ObjectId("item-1"), item)
     obj = CustomValue(
         ORDER_ID, order,
-        {"amount": Value(DECIMAL, Decimal("200")), "items": Value(items_type, (item_obj,))},
+        {
+            "amount": GroundValue(Decimal("200"), ground_type=DECIMAL),
+            "items": ListValue((item_obj,), element_type=item),
+        },
     )
     states = {
         state_id: State(state_id, state_id, roles=frozenset({role}), is_final=state_id == "done")
@@ -148,24 +161,28 @@ def make_engine(workflow):
     )
 
 
-def start_command(engine, user_id, object_id=ORDER_ID):
-    return StartProcessCommand(receiver=engine, user_id=user_id, object_id=object_id)
+def make_service(workflow, audit):
+    obj, template = workflow
+    return ProcessService(
+        objects={obj.id: obj},
+        users=USERS,
+        templates={template.target_class.id: template},
+        evaluator=ConditionEvaluator(),
+        logger=audit,
+    )
 
 
-def action_command(engine, user_id, action_id):
-    return RunActionCommand(receiver=engine, user_id=user_id, object_id=ORDER_ID, action_id=action_id)
+def start(user_id, object_id=ORDER_ID):
+    return StartProcessCommand(user_id=user_id, object_id=object_id)
 
 
-def execute_command(audit, command):
-    service = ProcessService(logger=audit)
-    service.set_command(command)
-
-    return service.execute_command()
+def action(user_id, action_id):
+    return RunActionCommand(user_id=user_id, object_id=ORDER_ID, action_id=action_id)
 
 
-def assert_entry(audit, command, status, before, after, *, reason=None):
+def assert_entry(service, audit, command, status, before, after, *, reason=None):
     count = len(audit.entries)
-    entry = execute_command(audit, command)
+    entry = service.execute(command)
 
     assert len(audit.entries) == count + 1
     assert audit.entries[-1] is entry
@@ -182,7 +199,7 @@ def assert_entry(audit, command, status, before, after, *, reason=None):
     assert entry.user == command.user_id
     assert entry.object_id == command.object_id
     assert (entry.state_before, entry.state_after) == (before, after)
-    instance = command.receiver.instances.get(command.object_id)
+    instance = service.execute(ListInstancesCommand()).instances.get(command.object_id)
     assert (instance.state.id if instance else None) == after
     if reason is None:
         assert entry.reason is None
@@ -191,9 +208,9 @@ def assert_entry(audit, command, status, before, after, *, reason=None):
     return entry
 
 
-def enter_composition(engine, audit):
-    assert execute_command(audit, start_command(engine, "manager")).result == "accepted"
-    assert execute_command(audit, action_command(engine, "manager", "finish")).result == "accepted"
+def enter_composition(service):
+    assert service.execute(start("manager")).result == "accepted"
+    assert service.execute(action("manager", "finish")).result == "accepted"
 
 
 def test_engine_operations_return_results_and_update_state(workflow):
@@ -233,34 +250,31 @@ def test_engine_operations_return_results_and_update_state(workflow):
     assert engine.instances[ORDER_ID].state.id == "composition"
 
 
-def test_process_service_executes_commands_against_their_receiver(workflow, audit):
-    engine = make_engine(workflow)
-    service = ProcessService(logger=audit)
-    start = StartProcessCommand(receiver=engine, user_id="manager", object_id=ORDER_ID)
-    finish = RunActionCommand(receiver=engine, user_id="manager", object_id=ORDER_ID, action_id="finish")
+def test_service_passes_its_receiver_to_the_command(workflow, audit):
+    first_service = make_service(workflow, audit)
+    second_audit = MemoryLog()
+    second_service = make_service(workflow, second_audit)
+    command = start("manager")
+    finish = action("manager", "finish")
 
-    with pytest.raises(RuntimeError, match="Команда для выполнения не установлена"):
-        service.execute_command()
+    first_entry = first_service.execute(command)
+    finish_entry = first_service.execute(finish)
+    second_entry = second_service.execute(command)
 
-    service.set_command(start)
-    start_entry = service.execute_command()
-
-    service.set_command(finish)
-    finish_entry = service.execute_command()
-
-    assert audit.entries == [start_entry, finish_entry]
-    assert start_entry.result == finish_entry.result == "accepted"
-    assert (start_entry.state_before, start_entry.state_after) == (None, "registration")
-    assert (finish_entry.state_before, finish_entry.state_after) == ("registration", "composition")
-    assert engine.instances[ORDER_ID].last_action == "finish"
+    assert audit.entries == [first_entry, finish_entry]
+    assert second_audit.entries == [second_entry]
+    assert first_entry.result == second_entry.result == finish_entry.result == "accepted"
+    assert finish_entry.state_after == "composition"
+    assert first_service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action == "finish"
+    assert second_service.execute(ListInstancesCommand()).instances[ORDER_ID].state.id == "registration"
 
 
 def test_main_route_to_final_state_and_one_entry_per_command(workflow, audit):
-    engine = make_engine(workflow)
-    assert_entry(audit, start_command(engine, "manager"), "accepted", None, "registration")
-    assert engine.instances[ORDER_ID].last_action is None
+    service = make_service(workflow, audit)
+    assert_entry(service, audit, start("manager"), "accepted", None, "registration")
+    assert service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action is None
 
-    for before, user, action, after in (
+    for before, user, action_id, after in (
         ("registration", "manager", "finish", "composition"),
         ("composition", "reviewer", "agree", "price"),
         ("price", "reviewer", "agree", "delivery"),
@@ -269,27 +283,27 @@ def test_main_route_to_final_state_and_one_entry_per_command(workflow, audit):
         ("decision", "reviewer", "execute", "execution"),
         ("execution", "reviewer", "finish", "done"),
     ):
-        assert_entry(audit, action_command(engine, user, action), "accepted", before, after)
-        assert engine.instances[ORDER_ID].last_action == action
+        assert_entry(service, audit, action(user, action_id), "accepted", before, after)
+        assert service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action == action_id
 
     assert len({entry.id for entry in audit.entries}) == 8
     assert_entry(
-        audit, action_command(engine, "reviewer", "finish"),
+        service, audit, action("reviewer", "finish"),
         "rejected", "done", "done", reason="завершён",
     )
     assert_entry(
-        audit, start_command(engine, "manager"),
+        service, audit, start("manager"),
         "rejected", "done", "done", reason="уже запущен",
     )
 
 
 def test_return_to_composition(workflow, audit):
-    engine = make_engine(workflow)
-    enter_composition(engine, audit)
-    execute_command(audit, action_command(engine, "reviewer", "agree"))
+    service = make_service(workflow, audit)
+    enter_composition(service)
+    service.execute(action("reviewer", "agree"))
 
     assert_entry(
-        audit, action_command(engine, "reviewer", "correct"),
+        service, audit, action("reviewer", "correct"),
         "accepted", "price", "composition",
     )
 
@@ -297,46 +311,46 @@ def test_return_to_composition(workflow, audit):
 @pytest.mark.parametrize(
     ("make_command", "result", "reason"),
     [
-        (partial(start_command, user_id="reviewer"), "rejected", "Требуется"),
-        (partial(start_command, user_id="unknown"), "rejected", "пользователь"),
-        (partial(start_command, user_id="manager", object_id=ObjectId("unknown")), "rejected", "объект"),
-        (partial(action_command, user_id="manager", action_id="finish"), "rejected", "не запущен"),
-        (partial(action_command, user_id="manager", action_id=""), "error", "действия"),
-        (partial(start_command, user_id=""), "error", "идентификатор пользователя"),
-        (partial(start_command, user_id="manager", object_id=ObjectId("")), "error", "идентификатор объекта"),
+        (partial(start, user_id="reviewer"), "rejected", "Требуется"),
+        (partial(start, user_id="unknown"), "rejected", "пользователь"),
+        (partial(start, user_id="manager", object_id=ObjectId("unknown")), "rejected", "объект"),
+        (partial(action, user_id="manager", action_id="finish"), "rejected", "не запущен"),
+        (partial(action, user_id="manager", action_id=""), "error", "действия"),
+        (partial(start, user_id=""), "error", "идентификатор пользователя"),
+        (partial(start, user_id="manager", object_id=ObjectId("")), "error", "идентификатор объекта"),
     ],
 )
 def test_failed_commands_before_start(workflow, audit, make_command, result, reason):
-    engine = make_engine(workflow)
+    service = make_service(workflow, audit)
 
-    assert_entry(audit, make_command(engine), result, None, None, reason=reason)
-    assert not engine.instances
+    assert_entry(service, audit, make_command(), result, None, None, reason=reason)
+    assert not service.execute(ListInstancesCommand()).instances
 
 
 @pytest.mark.parametrize(
     ("make_command", "reason"),
     [
-        (partial(start_command, user_id="manager"), "уже запущен"),
-        (partial(action_command, user_id="manager", action_id="agree"), "Требуется"),
-        (partial(action_command, user_id="reviewer", action_id="unknown"), "недоступно"),
-        (partial(action_command, user_id="reviewer", action_id="correct"), "недоступно"),
+        (partial(start, user_id="manager"), "уже запущен"),
+        (partial(action, user_id="manager", action_id="agree"), "Требуется"),
+        (partial(action, user_id="reviewer", action_id="unknown"), "недоступно"),
+        (partial(action, user_id="reviewer", action_id="correct"), "недоступно"),
     ],
 )
 def test_rejection_preserves_state_and_last_action(workflow, audit, make_command, reason):
-    engine = make_engine(workflow)
-    enter_composition(engine, audit)
+    service = make_service(workflow, audit)
+    enter_composition(service)
 
-    assert_entry(audit, make_command(engine), "rejected", "composition", "composition", reason=reason)
-    assert engine.instances[ORDER_ID].last_action == "finish"
+    assert_entry(service, audit, make_command(), "rejected", "composition", "composition", reason=reason)
+    assert service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action == "finish"
 
 
 def test_template_is_selected_by_exact_class(workflow, audit):
     obj, template = workflow
     parent_template = replace(template, target_class=obj.type.parent)
-    engine = make_engine((obj, parent_template))
+    service = make_service((obj, parent_template), audit)
 
     assert_entry(
-        audit, start_command(engine, "manager"),
+        service, audit, start("manager"),
         "rejected", None, None, reason="отсутствует шаблон",
     )
 
@@ -345,13 +359,13 @@ def test_template_is_selected_by_exact_class(workflow, audit):
 def test_inherited_range_and_negated_alternative(workflow, audit, hold, expected, after):
     obj, template = workflow
     values = dict(obj.value)
-    values["amount"] = Value(DECIMAL, Decimal("50"))
-    values["hold"] = Value(INTEGER, hold) if hold is not None else None
-    engine = make_engine((CustomValue(obj.id, obj.type, values), template))
-    enter_composition(engine, audit)
+    values["amount"] = GroundValue(Decimal("50"), ground_type=DECIMAL)
+    values["hold"] = GroundValue(hold, ground_type=INTEGER) if hold is not None else None
+    service = make_service((CustomValue(obj.id, obj.type, values), template), audit)
+    enter_composition(service)
 
     assert_entry(
-        audit, action_command(engine, "reviewer", "agree"),
+        service, audit, action("reviewer", "agree"),
         expected, "composition", after,
         reason="Условия перехода" if hold is not None else None,
     )
@@ -360,41 +374,89 @@ def test_inherited_range_and_negated_alternative(workflow, audit, hold, expected
 def test_ambiguous_transition_preserves_state_and_last_action(workflow, audit):
     obj, template = workflow
     duplicate = replace(template.transitions[1], to_state=template.states["delivery"], condition=Always())
-    engine = make_engine((obj, replace(template, transitions=(*template.transitions, duplicate))))
-    enter_composition(engine, audit)
+    service = make_service((obj, replace(template, transitions=(*template.transitions, duplicate))), audit)
+    enter_composition(service)
 
-    assert_entry(
-        audit, action_command(engine, "reviewer", "agree"),
+    result = service.execute(ListActionsCommand(user_id="reviewer", object_id=obj.id))
+    assert isinstance(result, ListActionsResult)
+    preview = next(item for item in result.actions if item.action.id == "agree")
+    assert not preview.executable
+    assert preview.target_states == ("price", "delivery")
+    assert len(audit.entries) == 2
+
+    entry = assert_entry(
+        service, audit, action("reviewer", "agree"),
         "error", "composition", "composition", reason="Неоднозначный",
     )
-    assert engine.instances[ORDER_ID].last_action == "finish"
+    assert preview.reason == entry.reason
+    assert service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action == "finish"
 
 
 def test_invalid_predicate_is_logged_as_error(workflow, audit):
     obj, template = workflow
     invalid = CollectionPredicate("amount", ParameterPredicate("quantity", Filled()), all)
     transition = replace(template.transitions[1], condition=invalid)
-    engine = make_engine((obj, replace(template, transitions=(*template.transitions, transition))))
-    enter_composition(engine, audit)
+    service = make_service((obj, replace(template, transitions=(*template.transitions, transition))), audit)
+    enter_composition(service)
 
-    assert_entry(
-        audit, action_command(engine, "reviewer", "agree"),
+    result = service.execute(ListActionsCommand(user_id="reviewer", object_id=obj.id))
+    assert isinstance(result, ListActionsResult)
+    preview = next(item for item in result.actions if item.action.id == "agree")
+    assert not preview.executable
+    assert len(audit.entries) == 2
+
+    entry = assert_entry(
+        service, audit, action("reviewer", "agree"),
         "error", "composition", "composition", reason="должен быть списком объектов",
     )
-    assert engine.instances[ORDER_ID].last_action == "finish"
+    assert preview.reason == entry.reason
+    assert service.execute(ListInstancesCommand()).instances[ORDER_ID].last_action == "finish"
 
 
 def test_process_instances_are_independent(workflow, audit):
     obj, template = workflow
     other = CustomValue(ObjectId("order-2"), obj.type, obj.value)
-    engine = ProcessEngine(
+    service = ProcessService(
         objects={obj.id: obj, other.id: other},
         users=USERS,
         templates={obj.type.id: template},
         evaluator=ConditionEvaluator(),
+        logger=audit,
     )
 
-    enter_composition(engine, audit)
-    assert_entry(audit, start_command(engine, "manager", other.id), "accepted", None, "registration")
-    assert engine.instances[ORDER_ID].state.id == "composition"
-    assert engine.instances[other.id].last_action is None
+    enter_composition(service)
+    assert_entry(service, audit, start("manager", other.id), "accepted", None, "registration")
+    assert service.execute(ListInstancesCommand()).instances[ORDER_ID].state.id == "composition"
+    assert service.execute(ListInstancesCommand()).instances[other.id].last_action is None
+
+
+def test_preview_rejects_start_without_allowed_roles(workflow, audit):
+    obj, template = workflow
+    service = make_service((obj, replace(template, create_roles=frozenset())), audit)
+    query = CanStartCommand(user_id="manager", object_id=obj.id)
+
+    result = service.execute(query)
+
+    assert result == CanStartResult(allowed=False, reason="Нет разрешённых ролей")
+    assert not service.execute(ListInstancesCommand()).instances
+    assert not audit.entries
+    assert service.execute(start("manager")).reason == result.reason
+
+
+def test_service_serializes_commands_and_exposes_immutable_instances(workflow, audit):
+    service = make_service(workflow, audit)
+    command = start("manager")
+    before = service.execute(ListInstancesCommand())
+    assert isinstance(before, ListInstancesResult)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(service.execute, command) for _ in range(2)]
+        results = [future.result() for future in futures]
+
+    assert sorted(result.result for result in results) == ["accepted", "rejected"]
+    assert [entry.result for entry in audit.entries] == ["accepted", "rejected"]
+    assert not before.instances
+
+    instance = service.execute(ListInstancesCommand()).instances[ORDER_ID]
+    with pytest.raises(FrozenInstanceError):
+        instance.state = instance.template.states["done"]
