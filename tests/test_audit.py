@@ -5,18 +5,11 @@ import pytest
 
 from fsm_workflow_engine import ParsedConfig, WorkflowSession
 from fsm_workflow_engine.audit import JsonLinesLog, LogEntry
-from fsm_workflow_engine.engine import (
-    ProcessEngine,
-    ProcessService,
-    ProcessTemplate,
-    Role,
-    RunActionCommand,
-    StartProcessCommand,
-    State,
-    User,
-)
+from fsm_workflow_engine.domain.objects import CustomType, CustomValue, ObjectId
+from fsm_workflow_engine.domain.processes import ProcessTemplate, State
+from fsm_workflow_engine.domain.users import Role, User
+from fsm_workflow_engine.engine import ProcessService, RunActionCommand, StartProcessCommand
 from fsm_workflow_engine.evaluation import ConditionEvaluator
-from fsm_workflow_engine.objects import CustomType, CustomValue, ObjectId
 
 
 def test_jsonl_records_accepted_rejected_and_invalid_commands(tmp_path):
@@ -26,23 +19,18 @@ def test_jsonl_records_accepted_rejected_and_invalid_commands(tmp_path):
     state = State("draft", "Черновик", is_initial=True)
     template = ProcessTemplate("flow", "Процесс", order_type, state, create_roles=frozenset({"creator"}))
     user = User("user-1", "Иван", frozenset({"creator"}))
-    engine = ProcessEngine(
+    service = ProcessService(
         objects={order.id: order},
         users={user.id: user},
         templates={order_type.id: template},
         evaluator=ConditionEvaluator(),
+        logger=JsonLinesLog(path),
     )
 
-    service = ProcessService(logger=JsonLinesLog(path))
-    start = StartProcessCommand(receiver=engine, user_id=user.id, object_id=order.id)
-    invalid_action = RunActionCommand(receiver=engine, user_id=user.id, object_id=order.id, action_id="")
-
-    service.set_command(start)
-    service.execute_command()
-    service.execute_command()
-
-    service.set_command(invalid_action)
-    service.execute_command()
+    start = StartProcessCommand(user_id=user.id, object_id=order.id)
+    service.execute(start)
+    service.execute(start)
+    service.execute(RunActionCommand(user_id=user.id, object_id=order.id, action_id=""))
 
     entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [entry["result"] for entry in entries] == ["accepted", "rejected", "error"]

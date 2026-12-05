@@ -3,9 +3,8 @@ from decimal import Decimal
 import pytest
 
 from fsm_workflow_engine.audit import LogEntry
-from fsm_workflow_engine.engine import Action, ProcessTemplate, State, Transition, User
-from fsm_workflow_engine.evaluation import And, ClassPredicate, SatisfiesConstraints
-from fsm_workflow_engine.objects import (
+from fsm_workflow_engine.domain.conditions import And, ClassPredicate, SatisfiesConstraints
+from fsm_workflow_engine.domain.objects import (
     CustomType,
     CustomValue,
     DECIMAL,
@@ -22,6 +21,8 @@ from fsm_workflow_engine.objects import (
     ServiceMessage,
     Value,
 )
+from fsm_workflow_engine.domain.processes import Action, ProcessTemplate, State, Transition
+from fsm_workflow_engine.domain.users import User
 
 
 # --- 1. Примитивные значения и рантайм-валидация ---
@@ -605,7 +606,7 @@ class TestProcessAndServiceModels:
         cancel = Action("cancel", "Отменить")
 
         to_review = Transition(draft, review, action=submit)
-        from_event = Transition(draft, review, on_event="customer_changed")
+        from_event = Transition(draft, review, on_event="customer_changed", source_link="customer")
         to_done = Transition(draft, done, action=submit)
         from_review = Transition(review, done, action=submit)
         cancelled = Transition(draft, done, action=cancel)
@@ -618,6 +619,7 @@ class TestProcessAndServiceModels:
         assert template.transitions_for("review", "submit") == (from_review,)
         assert template.transitions_for("draft", "cancel") == (cancelled,)
         assert template.transitions_for("draft", "customer_changed") == ()
+        assert template.handlers_for("draft", "customer_changed") == (from_event,)
 
     def test_service_and_process_models_are_frozen(self):
         order_t = CustomType("order", "Заказ")

@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import yaml
 
-from ..engine.processes import Action, EmitRule, ProcessTemplate, Role, State, Transition, User
-from ..evaluation import (
-    DEFAULT_CONDITION_CONFIG,
+from ..domain.conditions import (
     Aggregate,
     Always,
     And,
@@ -21,7 +17,6 @@ from ..evaluation import (
     CollectionPredicate,
     CollectionValuePredicate,
     Comparison,
-    ConditionConfig,
     Expression,
     Filled,
     Not,
@@ -32,7 +27,8 @@ from ..evaluation import (
     SatisfiesConstraints,
     ValueCheck,
 )
-from ..objects import (
+from ..domain.configuration import ParsedConfig
+from ..domain.objects import (
     DECIMAL,
     INTEGER,
     STRING,
@@ -49,28 +45,15 @@ from ..objects import (
     Type,
     Value,
 )
+from ..domain.processes import Action, EmitRule, ProcessTemplate, State, Transition
+from ..domain.users import Role, User
+from ..evaluation import DEFAULT_CONDITION_CONFIG, ConditionConfig
 
 ALLOWED_PROCESS_FIELDS = frozenset({"state", "last_action"})
 
 
 class ConfigParseError(ValueError):
     """Ошибка структуры, типов или ссылочной целостности конфигурации."""
-
-
-@dataclass(frozen=True)
-class ParsedConfig:
-    classes: Mapping[str, CustomType]
-    objects: Mapping[ObjectId, CustomValue]
-    roles: Mapping[str, Role]
-    users: Mapping[str, User]
-    templates: Mapping[str, ProcessTemplate]  # ключ = target_class.id
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "classes", MappingProxyType(dict(self.classes)))
-        object.__setattr__(self, "objects", MappingProxyType(dict(self.objects)))
-        object.__setattr__(self, "roles", MappingProxyType(dict(self.roles)))
-        object.__setattr__(self, "users", MappingProxyType(dict(self.users)))
-        object.__setattr__(self, "templates", MappingProxyType(dict(self.templates)))
 
 
 def load_config_yaml(
@@ -677,11 +660,13 @@ def _parse_predicates(
                 field = _require_non_empty_str(pred, "field", context)
                 if field not in ALLOWED_PROCESS_FIELDS:
                     raise ConfigParseError(f"Некорректное поле {field!r} у {context}")
-                operator = pred.get("operator")
-                if operator is not None:
-                    _parse_value_check(pred, context, condition_config)
-
-                expression = ProcessPredicate(link, field, operator, pred.get("value"), aggregate_name)
+                operator = _require_non_empty_str(pred, "operator", context)
+                if operator not in ("=", "!="):
+                    raise ConfigParseError(f"Для {context} доступны сравнения = и !=")
+                value = _require_non_empty_str(pred, "value", context)
+                if aggregate is None:
+                    raise ConfigParseError(f"Для {context} требуется агрегатор")
+                expression = ProcessPredicate(link, field, condition_config.operators[operator], value, aggregate)
             case _:
                 raise ConfigParseError(f"Неизвестный kind {kind!r} у {context}")
 
@@ -793,9 +778,9 @@ def _parse_transitions(
 
         raw_action = tr.get("action")
         raw_on_event = tr.get("on_event")
-        if raw_action is None and raw_on_event is None:
+        if (raw_action is None) == (raw_on_event is None):
             raise ConfigParseError(
-                f"Переход {from_id!r} -> {to_id!r} в процессе {proc_id!r} должен указывать action или on_event"
+                f"Переход {from_id!r} -> {to_id!r} в процессе {proc_id!r} должен указывать ровно один триггер: action или on_event"
             )
 
         act_obj: Action | None = None
@@ -815,6 +800,9 @@ def _parse_transitions(
         source_link = tr.get("source_link")
         if source_link is not None and (not isinstance(source_link, str) or not source_link):
             raise ConfigParseError(f"Некорректный source_link в процессе {proc_id!r}: {source_link!r}")
+
+        if (on_event_str is None) != (source_link is None):
+            raise ConfigParseError(f"Для перехода по событию требуются on_event и source_link у {proc_id!r}")
 
         condition = _parse_condition_dnf(tr.get("condition"), predicates, proc_id)
 

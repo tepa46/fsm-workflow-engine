@@ -4,7 +4,7 @@ from math import isqrt
 
 import pytest
 
-from fsm_workflow_engine.evaluation import (
+from fsm_workflow_engine.domain.conditions import (
     Always,
     And,
     ClassPredicate,
@@ -17,7 +17,7 @@ from fsm_workflow_engine.evaluation import (
     ReferencePredicate,
     SatisfiesConstraints,
 )
-from fsm_workflow_engine.objects import (
+from fsm_workflow_engine.domain.objects import (
     Constraint,
     CustomType,
     CustomValue,

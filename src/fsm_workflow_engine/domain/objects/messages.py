@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from .values import ObjectId
+
 
 @dataclass(frozen=True)
 class ServiceMessage:
@@ -15,3 +17,10 @@ class ServiceMessage:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "payload", MappingProxyType(dict(self.payload)))
+
+
+@dataclass(frozen=True)
+class ProcessEvent:
+    name: str
+    source: ObjectId
+    recipient: ObjectId

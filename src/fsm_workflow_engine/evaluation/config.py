@@ -5,7 +5,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Any
 
-from .expressions import Aggregate, ComparisonOperator
+from ..domain.conditions import Aggregate, ComparisonOperator
 
 
 def _ordered_comparison(name: str, compare: ComparisonOperator) -> ComparisonOperator:

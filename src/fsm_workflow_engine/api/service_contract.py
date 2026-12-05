@@ -58,11 +58,11 @@ class WorkflowWebService:
 
     def start(self, user_id: str, object_id: str) -> dict[str, Any]:
         entry = self._session.start_process(user_id, object_id)
-        return self._entry_to_dict(entry)
+        return entry.to_dict()
 
     def act(self, user_id: str, object_id: str, action_id: str) -> dict[str, Any]:
         entry = self._session.run_action(user_id, object_id, action_id)
-        return self._entry_to_dict(entry)
+        return entry.to_dict()
 
     def reset(self) -> dict[str, Any]:
         self._session.reset()
@@ -71,17 +71,3 @@ class WorkflowWebService:
     def reload(self, config_path: str | Path | None = None) -> dict[str, Any]:
         self._session.reload_yaml(config_path)
         return self._session.snapshot()
-
-    @staticmethod
-    def _entry_to_dict(entry: Any) -> dict[str, Any]:
-        return {
-            "id": entry.id,
-            "entry_type": entry.entry_type,
-            "result": entry.result,
-            "user": entry.user,
-            "object_id": entry.object_id,
-            "state_before": entry.state_before,
-            "state_after": entry.state_after,
-            "reason": entry.reason,
-            "command": dict(entry.command) if entry.command is not None else None,
-        }

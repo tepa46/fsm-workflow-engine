@@ -1,15 +1,18 @@
 """Загрузка конфигурации и исполнение конечных автоматов над объектами."""
 
 from .audit import AuditLog, JsonLinesLog, LogEntry, MemoryLog
-from .engine import Action, ProcessEngine, ProcessInstance, ProcessTemplate, Role, State, User
+from .domain.configuration import ParsedConfig
+from .domain.objects import CustomValue, ListType, ObjectId, Value
+from .domain.processes import Action, ProcessInstance, ProcessTemplate, State
+from .domain.users import Role, User
+from .engine import ActionPreview, ProcessService
 from .evaluation import ConditionConfig, ConditionEvaluator
-from .objects import CustomValue, ListType, ObjectId, Value
-from .parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
-from .services import ActionAvailability, ObjectSummary, WorkflowSession
+from .parser import ConfigParseError, load_config, load_config_yaml
+from .services import ObjectSummary, WorkflowSession
 
 __all__ = [
     "Action",
-    "ActionAvailability",
+    "ActionPreview",
     "AuditLog",
     "ConditionConfig",
     "ConditionEvaluator",
@@ -22,8 +25,8 @@ __all__ = [
     "ObjectId",
     "ObjectSummary",
     "ParsedConfig",
-    "ProcessEngine",
     "ProcessInstance",
+    "ProcessService",
     "ProcessTemplate",
     "Role",
     "State",

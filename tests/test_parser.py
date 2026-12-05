@@ -3,15 +3,14 @@ from decimal import Decimal
 from pathlib import Path
 import pytest
 
-from fsm_workflow_engine.evaluation import (
+from fsm_workflow_engine.domain.conditions import (
     Always,
     And,
-    ConditionEvaluator,
     Not,
     Or,
-    ProcessPredicate,
 )
-from fsm_workflow_engine.objects import (
+from fsm_workflow_engine.domain.configuration import ParsedConfig
+from fsm_workflow_engine.domain.objects import (
     CustomValue,
     DECIMAL,
     INTEGER,
@@ -24,7 +23,8 @@ from fsm_workflow_engine.objects import (
     STRING,
     Value,
 )
-from fsm_workflow_engine.parser import ConfigParseError, ParsedConfig, load_config, load_config_yaml
+from fsm_workflow_engine.evaluation import ConditionEvaluator
+from fsm_workflow_engine.parser import ConfigParseError, load_config, load_config_yaml
 from fsm_workflow_engine.services import WorkflowSession
 
 
@@ -463,7 +463,7 @@ class TestParserSuccess:
         assert predicate.evaluate(config.objects[ObjectId("order-1")])
         assert compared == [10]
 
-    def test_related_process_predicate_is_loaded_as_metadata(self):
+    def test_related_process_predicate_rejects_action_when_target_is_not_running(self):
         raw = _base_config()
         proc = raw["processes"][0]
         proc["predicates"].append({
@@ -473,11 +473,9 @@ class TestParserSuccess:
         proc["transitions"][0]["condition"] = [[{"predicate": "verified"}]]
 
         session = WorkflowSession.from_dict(raw)
-        template = session.config.templates["supply_order"]
-        assert template.predicates["verified"] == ProcessPredicate("customer", "state", "=", "verified", "all")
         assert session.start_process("ivanov", "order-1").result == "accepted"
         result = session.run_action("ivanov", "order-1", "submit")
-        assert result.result == "error"
+        assert result.result == "rejected"
         assert result.state_before == result.state_after == "registration"
 
     @pytest.mark.parametrize(
