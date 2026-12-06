@@ -17,15 +17,14 @@ from ..domain.conditions import (
     CollectionPredicate,
     CollectionValuePredicate,
     Comparison,
+    ComparisonPredicate,
     Expression,
-    Filled,
+    FilledPredicate,
     Not,
     Or,
-    ParameterPredicate,
     ProcessPredicate,
     ReferencePredicate,
     SatisfiesConstraints,
-    ValueCheck,
 )
 from ..domain.configuration import ParsedConfig
 from ..domain.objects import (
@@ -648,9 +647,7 @@ def _parse_predicates(
         expression: Expression
         match kind:
             case "param":
-                path = _require_non_empty_str(pred, "path", context)
-                check = _parse_value_check(pred, context, condition_config)
-                expression = _parse_parameter_path(path, check, aggregate, target_class, context)
+                expression = _parse_parameter_predicate(pred, aggregate, target_class, condition_config, context)
             case "class":
                 class_id = _require_non_empty_str(pred, "target_class", context)
                 if class_id not in classes:
@@ -667,7 +664,8 @@ def _parse_predicates(
                 value = _require_non_empty_str(pred, "value", context)
                 if aggregate is None:
                     raise ConfigParseError(f"Для {context} требуется агрегатор")
-                expression = ProcessPredicate(link, field, condition_config.operators[operator], value, aggregate)
+                comparison = Comparison(condition_config.operators[operator], GroundValue(value, ground_type=STRING))
+                expression = ProcessPredicate(link, field, comparison, aggregate)
             case _:
                 raise ConfigParseError(f"Неизвестный kind {kind!r} у {context}")
 
@@ -676,32 +674,15 @@ def _parse_predicates(
     return predicates
 
 
-def _parse_value_check(pred: Mapping[str, Any], context: str, condition_config: ConditionConfig) -> ValueCheck:
-    operator = _require_non_empty_str(pred, "operator", context)
-    match operator:
-        case "filled":
-            return Filled()
-        case "satisfies_constraints":
-            return SatisfiesConstraints()
-        case _:
-            compare = condition_config.operators.get(operator)
-            if compare is None:
-                raise ConfigParseError(f"Неизвестный оператор {operator!r} у {context}")
-
-            operand = pred.get("value")
-            if operand is None:
-                raise ConfigParseError(f"Оператор сравнения {operator!r} требует value у {context}")
-
-            return Comparison(compare, operand)
-
-
-def _parse_parameter_path(
-    path: str,
-    check: ValueCheck,
+def _parse_parameter_predicate(
+    pred: Mapping[str, Any],
     aggregate: Aggregate | None,
     target_class: CustomType,
+    condition_config: ConditionConfig,
     context: str,
 ) -> Expression:
+    path = _require_non_empty_str(pred, "path", context)
+    operator = _require_non_empty_str(pred, "operator", context)
     parts = path.split(".")
     if not all(parts):
         raise ConfigParseError(f"Некорректный путь к параметру {path!r} у {context}")
@@ -734,16 +715,33 @@ def _parse_parameter_path(
         steps.append((name, step_aggregate))
 
     last = parts[-1]
-    expression: Expression
-    if remaining_aggregate is None:
-        expression = ParameterPredicate(last, check)
-    else:
+    if remaining_aggregate is not None:
         parameter = owner.parameters.get(last) if owner is not None else None
         if parameter is None or not isinstance(parameter.type, ListType):
             raise ConfigParseError(f"Для агрегатора в пути {path!r} требуется список у {context}")
-        if not isinstance(check, Comparison):
+        if operator in ("filled", "satisfies_constraints"):
             raise ConfigParseError(f"Поэлементная проверка списка {path!r} требует оператор сравнения у {context}")
-        expression = CollectionValuePredicate(last, check, remaining_aggregate)
+
+    expression: Expression
+    match operator:
+        case "filled":
+            expression = FilledPredicate(last)
+        case "satisfies_constraints":
+            expression = SatisfiesConstraints(last)
+        case _:
+            compare = condition_config.operators.get(operator)
+            if compare is None:
+                raise ConfigParseError(f"Неизвестный оператор {operator!r} у {context}")
+
+            operand = pred.get("value")
+            if operand is None:
+                raise ConfigParseError(f"Оператор сравнения {operator!r} требует value у {context}")
+
+            comparison = Comparison(compare, _parse_comparison_operand(operand, context))
+            if remaining_aggregate is None:
+                expression = ComparisonPredicate(last, comparison)
+            else:
+                expression = CollectionValuePredicate(last, comparison, remaining_aggregate)
 
     for name, step_aggregate in reversed(steps):
         if step_aggregate is None:
@@ -752,6 +750,18 @@ def _parse_parameter_path(
             expression = CollectionPredicate(name, expression, step_aggregate)
 
     return expression
+
+
+def _parse_comparison_operand(raw: object, context: str) -> GroundValue:
+    match raw:
+        case str():
+            return GroundValue(raw, ground_type=STRING)
+        case int() if not isinstance(raw, bool):
+            return GroundValue(raw, ground_type=INTEGER)
+        case float() | Decimal():
+            return GroundValue(_to_decimal(raw, f"value у {context}"), ground_type=DECIMAL)
+        case _:
+            raise ConfigParseError(f"Ожидалась строка или число в value у {context}")
 
 
 def _parse_transitions(

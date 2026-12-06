@@ -33,9 +33,9 @@ class GroundValue(Value):
         object.__setattr__(self, "value", value)
 
     def validate_payload(self, raw: object) -> None:
-        python_type = self.type.python_type()
-        if not isinstance(raw, python_type) or isinstance(raw, bool):
-            raise TypeError(f"Ожидалось {python_type.__name__} для {self.type.id}, получено {type(raw).__name__}")
+        raw_type = self.type.raw_type()
+        if not isinstance(raw, raw_type) or isinstance(raw, bool):
+            raise TypeError(f"Ожидалось {raw_type.__name__} для {self.type.id}, получено {type(raw).__name__}")
 
 
 @dataclass(frozen=True, init=False)

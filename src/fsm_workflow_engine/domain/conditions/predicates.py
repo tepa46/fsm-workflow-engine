@@ -1,8 +1,8 @@
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from ..objects import CustomType, CustomValue, ListValue, ObjectId
-from .checks import Comparison, ComparisonOperator, ValueCheck
+from ..objects import STRING, CustomType, CustomValue, GroundValue, ListValue, ObjectId
+from .checks import Comparison
 from .expressions import EMPTY_CONTEXT, Expression, ProcessContext
 
 Aggregate = Callable[[Iterable[bool]], bool]
@@ -17,16 +17,41 @@ class ClassPredicate(Expression):
 
 
 @dataclass(frozen=True)
-class ParameterPredicate(Expression):
+class FilledPredicate(Expression):
     parameter_id: str
-    check: ValueCheck
 
     def evaluate(self, obj: CustomValue, processes: ProcessContext = EMPTY_CONTEXT) -> bool:
         value = obj.value.get(self.parameter_id)
         if value is None:
             return False
 
-        return self.check.matches(value, obj.type.parameters[self.parameter_id])
+        return not isinstance(value, ListValue) or bool(value.value)
+
+
+@dataclass(frozen=True)
+class SatisfiesConstraints(Expression):
+    parameter_id: str
+
+    def evaluate(self, obj: CustomValue, processes: ProcessContext = EMPTY_CONTEXT) -> bool:
+        value = obj.value.get(self.parameter_id)
+        if value is None:
+            return False
+
+        parameter = obj.type.parameters[self.parameter_id]
+        return all(constraint.check(value.value) for constraint in parameter.constraints)
+
+
+@dataclass(frozen=True)
+class ComparisonPredicate(Expression):
+    parameter_id: str
+    comparison: Comparison
+
+    def evaluate(self, obj: CustomValue, processes: ProcessContext = EMPTY_CONTEXT) -> bool:
+        value = obj.value.get(self.parameter_id)
+        if value is None:
+            return False
+
+        return self.comparison.matches(value)
 
 
 @dataclass(frozen=True)
@@ -73,15 +98,14 @@ class CollectionValuePredicate(Expression):
         if not isinstance(value, ListValue):
             raise ValueError(f"Параметр {self.collection!r} должен быть списком")
 
-        return self.aggregate(self.comparison.compare(item) for item in value.value)
+        return self.aggregate(self.comparison.matches(item) for item in value.value)
 
 
 @dataclass(frozen=True)
 class ProcessPredicate(Expression):
     link: str
     field: str
-    operator: ComparisonOperator
-    value: str
+    comparison: Comparison
     aggregate: Aggregate
 
     def evaluate(self, obj: CustomValue, processes: ProcessContext = EMPTY_CONTEXT) -> bool:
@@ -94,6 +118,6 @@ class ProcessPredicate(Expression):
             if instance is None:
                 return False
             actual = instance.state.id if self.field == "state" else instance.last_action
-            return actual is not None and self.operator(actual, self.value)
+            return actual is not None and self.comparison.matches(GroundValue(actual, ground_type=STRING))
 
         return self.aggregate(matches(target) for target in targets)

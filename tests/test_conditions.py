@@ -1,4 +1,3 @@
-import operator
 from decimal import Decimal
 from math import isqrt
 
@@ -10,10 +9,10 @@ from fsm_workflow_engine.domain.conditions import (
     ClassPredicate,
     CollectionPredicate,
     Comparison,
-    Filled,
+    ComparisonPredicate,
+    FilledPredicate,
     Not,
     Or,
-    ParameterPredicate,
     ReferencePredicate,
     SatisfiesConstraints,
 )
@@ -32,7 +31,13 @@ from fsm_workflow_engine.domain.objects import (
     ObjectId,
     Parameter,
     STRING,
+    Value,
 )
+from fsm_workflow_engine.evaluation import DEFAULT_CONDITION_CONFIG
+
+
+def comparison(symbol: str, operand: Value) -> Comparison:
+    return Comparison(DEFAULT_CONDITION_CONFIG.operators[symbol], operand)
 
 
 @pytest.fixture
@@ -77,41 +82,42 @@ def order_data():
 
 
 @pytest.mark.parametrize(
-    ("parameter_id", "check", "expected"),
+    ("predicate", "expected"),
     [
-        ("amount", Comparison(operator.eq, 0.1), True),
-        ("amount", Comparison(operator.ne, "0.1"), False),
-        ("amount", Comparison(operator.lt, 1), True),
-        ("amount", Comparison(operator.le, 0.1), True),
-        ("amount", Comparison(operator.gt, 1), False),
-        ("amount", Comparison(operator.ge, 0.1), True),
-        ("amount", SatisfiesConstraints(), True),
-        ("note", Comparison(operator.ne, "по умолчанию"), False),
-        ("unknown", Comparison(operator.ne, 5), False),
-        ("code", Filled(), True),
-        ("discount", Filled(), True),
-        ("discount", SatisfiesConstraints(), True),
-        ("items", Filled(), True),
-        ("items", Comparison(operator.eq, 2), True),
-        ("items", Comparison(operator.ge, 3), False),
-        ("items", SatisfiesConstraints(), True),
-        ("main_item", Filled(), True),
-        ("main_item", Comparison(operator.eq, "bulk-1"), True),
-        ("main_item", Comparison(operator.ne, "regular-1"), True),
+        (ComparisonPredicate("amount", comparison("=", GroundValue(Decimal("0.1"), ground_type=DECIMAL))), True),
+        (ComparisonPredicate("amount", comparison("!=", GroundValue("0.1", ground_type=STRING))), False),
+        (ComparisonPredicate("amount", comparison("<", GroundValue(1, ground_type=INTEGER))), True),
+        (ComparisonPredicate("amount", comparison("<=", GroundValue("0.1", ground_type=STRING))), True),
+        (ComparisonPredicate("amount", comparison(">", GroundValue(1, ground_type=INTEGER))), False),
+        (ComparisonPredicate("amount", comparison(">=", GroundValue("0.1", ground_type=STRING))), True),
+        (SatisfiesConstraints("amount"), True),
+        (ComparisonPredicate("note", comparison("!=", GroundValue("по умолчанию", ground_type=STRING))), False),
+        (ComparisonPredicate("unknown", comparison("!=", GroundValue(5, ground_type=INTEGER))), False),
+        (FilledPredicate("code"), True),
+        (FilledPredicate("discount"), True),
+        (SatisfiesConstraints("discount"), True),
+        (FilledPredicate("items"), True),
+        (ComparisonPredicate("items", comparison("=", GroundValue(2, ground_type=INTEGER))), True),
+        (ComparisonPredicate("items", comparison(">=", GroundValue(3, ground_type=INTEGER))), False),
+        (SatisfiesConstraints("items"), True),
+        (FilledPredicate("main_item"), True),
+        (ComparisonPredicate("main_item", comparison("=", GroundValue("bulk-1", ground_type=STRING))), True),
+        (ComparisonPredicate("main_item", comparison("!=", GroundValue("regular-1", ground_type=STRING))), True),
     ],
 )
-def test_parameter_predicates(order_data, parameter_id, check, expected):
+def test_parameter_predicates(order_data, predicate, expected):
     obj, _ = order_data
-    assert ParameterPredicate(parameter_id, check).evaluate(obj) is expected
+    assert predicate.evaluate(obj) is expected
 
 
 def test_single_reference_and_its_ground_parameter(order_data):
     obj, _ = order_data
     target = obj.value["main_item"]
+    quantity_comparison = comparison("=", GroundValue(5, ground_type=INTEGER))
 
-    assert ParameterPredicate("main_item", Comparison(operator.eq, target)).evaluate(obj)
-    assert ReferencePredicate("main_item", ParameterPredicate("quantity", Comparison(operator.eq, 5))).evaluate(obj)
-    assert not ReferencePredicate("main_item", ParameterPredicate("quantity", SatisfiesConstraints())).evaluate(obj)
+    assert ComparisonPredicate("main_item", comparison("=", target)).evaluate(obj)
+    assert ReferencePredicate("main_item", ComparisonPredicate("quantity", quantity_comparison)).evaluate(obj)
+    assert not ReferencePredicate("main_item", SatisfiesConstraints("quantity")).evaluate(obj)
 
 
 def test_class_predicate_accepts_subclass(order_data):
@@ -126,13 +132,13 @@ def test_class_predicate_accepts_subclass(order_data):
 def test_composition_uses_actual_item_class_and_aggregate(order_data, aggregate, mixed, empty):
     obj, _ = order_data
     empty_order = CustomValue(ObjectId("empty"), obj.type)
-    predicate = CollectionPredicate("items", ParameterPredicate("quantity", SatisfiesConstraints()), aggregate)
+    predicate = CollectionPredicate("items", SatisfiesConstraints("quantity"), aggregate)
 
     assert predicate.evaluate(obj) is mixed
     assert predicate.evaluate(empty_order) is empty
-    assert not ParameterPredicate("items", Filled()).evaluate(empty_order)
-    assert not ParameterPredicate("items", SatisfiesConstraints()).evaluate(empty_order)
-    assert not ReferencePredicate("main_item", ParameterPredicate("quantity", Filled())).evaluate(empty_order)
+    assert not FilledPredicate("items").evaluate(empty_order)
+    assert not SatisfiesConstraints("items").evaluate(empty_order)
+    assert not ReferencePredicate("main_item", FilledPredicate("quantity")).evaluate(empty_order)
 
 
 def test_satisfies_constraints_checks_arbitrary_parameter_rules():
@@ -148,7 +154,7 @@ def test_satisfies_constraints_checks_arbitrary_parameter_rules():
     )
     valid = CustomValue(ObjectId("valid"), item_type, {"quantity": GroundValue(5, ground_type=INTEGER)})
     invalid = CustomValue(ObjectId("invalid"), item_type, {"quantity": GroundValue(6, ground_type=INTEGER)})
-    predicate = ParameterPredicate("quantity", SatisfiesConstraints())
+    predicate = SatisfiesConstraints("quantity")
 
     assert predicate.evaluate(valid)
     assert not predicate.evaluate(invalid)
@@ -156,9 +162,9 @@ def test_satisfies_constraints_checks_arbitrary_parameter_rules():
 
 def test_dnf_combines_groups_negates_and_short_circuits(order_data):
     obj, _ = order_data
-    amount = ParameterPredicate("amount", SatisfiesConstraints())
-    code = ParameterPredicate("code", Filled())
-    unset = ParameterPredicate("note", Filled())
+    amount = SatisfiesConstraints("amount")
+    code = FilledPredicate("code")
+    unset = FilledPredicate("note")
     invalid = CollectionPredicate("amount", code, all)
 
     assert Always().evaluate(obj)

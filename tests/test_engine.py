@@ -1,4 +1,3 @@
-import operator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal
@@ -12,10 +11,10 @@ from fsm_workflow_engine.domain.conditions import (
     And,
     CollectionPredicate,
     Comparison,
-    Filled,
+    ComparisonPredicate,
+    FilledPredicate,
     Not,
     Or,
-    ParameterPredicate,
     SatisfiesConstraints,
 )
 from fsm_workflow_engine.domain.objects import (
@@ -45,7 +44,7 @@ from fsm_workflow_engine.engine import (
 )
 from fsm_workflow_engine.engine._runtime import ProcessEngine
 from fsm_workflow_engine.engine.results import AcceptedResult, ErrorResult, RejectedResult
-from fsm_workflow_engine.evaluation import ConditionEvaluator
+from fsm_workflow_engine.evaluation import DEFAULT_CONDITION_CONFIG, ConditionEvaluator
 
 ORDER_ID = ObjectId("order-1")
 USERS = {
@@ -111,10 +110,12 @@ def workflow():
         for action_id in ("finish", "agree", "correct", "execute")
     }
     predicates = {
-        "valid_amount": ParameterPredicate("amount", SatisfiesConstraints()),
-        "item_quantities_valid": CollectionPredicate("items", ParameterPredicate("quantity", SatisfiesConstraints()), all),
-        "urgent": ParameterPredicate("urgent", Comparison(operator.eq, 1)),
-        "hold": ParameterPredicate("hold", Filled()),
+        "valid_amount": SatisfiesConstraints("amount"),
+        "item_quantities_valid": CollectionPredicate("items", SatisfiesConstraints("quantity"), all),
+        "urgent": ComparisonPredicate(
+            "urgent", Comparison(DEFAULT_CONDITION_CONFIG.operators["="], GroundValue(1, ground_type=INTEGER)),
+        ),
+        "hold": FilledPredicate("hold"),
     }
     condition = Or(
         And(predicates["valid_amount"], predicates["item_quantities_valid"]),
@@ -394,7 +395,7 @@ def test_ambiguous_transition_preserves_state_and_last_action(workflow, audit):
 
 def test_invalid_predicate_is_logged_as_error(workflow, audit):
     obj, template = workflow
-    invalid = CollectionPredicate("amount", ParameterPredicate("quantity", Filled()), all)
+    invalid = CollectionPredicate("amount", FilledPredicate("quantity"), all)
     transition = replace(template.transitions[1], condition=invalid)
     service = make_service((obj, replace(template, transitions=(*template.transitions, transition))), audit)
     enter_composition(service)

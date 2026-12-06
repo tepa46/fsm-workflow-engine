@@ -6,6 +6,7 @@ import pytest
 from fsm_workflow_engine.domain.conditions import (
     Always,
     And,
+    ComparisonPredicate,
     Not,
     Or,
 )
@@ -23,6 +24,7 @@ from fsm_workflow_engine.domain.objects import (
     MinQuantity,
     ObjectId,
     STRING,
+    Value,
 )
 from fsm_workflow_engine.evaluation import ConditionEvaluator
 from fsm_workflow_engine.parser import ConfigParseError, load_config, load_config_yaml
@@ -351,7 +353,7 @@ class TestParserSuccess:
 
         evaluator = ConditionEvaluator(
             aggregators={"exactly_one": lambda checks: sum(checks) == 1},
-            operators={"multiple_of": lambda value, divisor: value % divisor == 0},
+            operators={"multiple_of": lambda value, divisor: value.value % divisor.value == 0},
         )
         session = WorkflowSession.from_dict(raw, evaluator=evaluator)
         obj = session.objects[ObjectId("order-1")]
@@ -360,6 +362,26 @@ class TestParserSuccess:
         actions = {entry.action.id: entry for entry in session.list_actions("ivanov", "order-1")}
         assert actions["submit"].executable
         assert session.run_action("ivanov", "order-1", "submit").state_after == "approval"
+
+    @pytest.mark.parametrize(
+        ("literal", "operand", "expected"),
+        [
+            (1, GroundValue(1, ground_type=INTEGER), False),
+            (15000.5, GroundValue(Decimal("15000.5"), ground_type=DECIMAL), True),
+            ("15000.5", GroundValue("15000.5", ground_type=STRING), True),
+        ],
+    )
+    def test_comparison_wraps_scalar_literal(self, literal, operand, expected):
+        raw = _base_config()
+        raw["processes"][0]["predicates"].append(
+            {"id": "amount_matches", "kind": "param", "path": "total_amount", "operator": "=", "value": literal}
+        )
+
+        config = load_config(raw)
+        predicate = config.templates["supply_order"].predicates["amount_matches"]
+        assert isinstance(predicate, ComparisonPredicate)
+        assert predicate.comparison.operand == operand
+        assert predicate.evaluate(config.objects[ObjectId("order-1")]) is expected
 
     @pytest.mark.parametrize(("animal_id", "expected"), [("dog-1", "accepted"), (None, "rejected")])
     def test_path_follows_two_single_references(self, nested_reference_config, animal_id, expected):
@@ -453,9 +475,9 @@ class TestParserSuccess:
         })
         compared = []
 
-        def record_and_compare(left, right):
-            compared.append(left)
-            return left == right
+        def record_and_compare(left: Value, right: Value) -> bool:
+            compared.append(left.value)
+            return left.value == right.value
 
         evaluator = ConditionEvaluator(operators={"record_and_compare": record_and_compare})
         config = load_config(raw, condition_config=evaluator.config)
@@ -463,6 +485,25 @@ class TestParserSuccess:
 
         assert predicate.evaluate(config.objects[ObjectId("order-1")])
         assert compared == [10]
+
+    def test_registered_comparison_receives_list_and_scalar_values(self):
+        raw = _base_config()
+        raw["classes"][-1]["parameters"].append({"id": "numbers", "title": "Числа", "type": "list[integer]"})
+        raw["objects"][-1]["values"]["numbers"] = [3, 10]
+        raw["processes"][0]["predicates"].append({
+            "id": "has_ten", "kind": "param", "path": "numbers", "operator": "contains", "value": 10,
+        })
+
+        def contains(left: Value, right: Value) -> bool:
+            assert isinstance(left, ListValue)
+            assert isinstance(right, GroundValue)
+            return right in left.value
+
+        evaluator = ConditionEvaluator(operators={"contains": contains})
+        config = load_config(raw, condition_config=evaluator.config)
+        obj = config.objects[ObjectId("order-1")]
+
+        assert config.templates["supply_order"].predicates["has_ten"].evaluate(obj)
 
     def test_related_process_predicate_rejects_action_when_target_is_not_running(self):
         raw = _base_config()
@@ -650,6 +691,16 @@ class TestParserValidationErrors:
             }
         )
         with pytest.raises(ConfigParseError, match="требует value"):
+            load_config(raw)
+
+    @pytest.mark.parametrize("literal", [True, ["A", "B"], {"code": "A"}])
+    def test_comparison_rejects_non_scalar_literal(self, literal):
+        raw = _base_config()
+        raw["processes"][0]["predicates"].append(
+            {"id": "bad_cmp", "kind": "param", "path": "total_amount", "operator": "=", "value": literal}
+        )
+
+        with pytest.raises(ConfigParseError, match="Ожидалась строка или число"):
             load_config(raw)
 
     def test_transition_without_action_and_without_on_event_rejected(self):

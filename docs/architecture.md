@@ -16,7 +16,7 @@
 |---|---|---|---|
 | **Объекты** | `domain/objects/` | `Type`, `Value`, `CustomValue`, `CustomType`, `Parameter`, `Constraint` | Типы и значения, наследование параметров, состав и ограничения. |
 | **Процессы** | `domain/processes/` | `Role`, `User`, `State`, `Transition`, `ProcessTemplate`, `ProcessInstance`, `ProcessEvent` | Шаблоны, переходы, состояние экземпляров, события и права участников процессов. |
-| **Условия** | `domain/conditions/`, `evaluation/` | `Expression`, предикаты, `ValueCheck`, `ConditionConfig`, `ConditionEvaluator` | Выражения определены в домене. Пакет `evaluation` содержит реестр функций и вычислитель условий для движка. |
+| **Условия** | `domain/conditions/`, `evaluation/` | `Expression`, предикаты, `Comparison`, `ConditionConfig`, `ConditionEvaluator` | Выражения определены в домене. Пакет `evaluation` содержит реестр функций и вычислитель условий для движка. |
 | **Парсер** | `parser/parser.py`, `domain/configuration.py` | `load_config_yaml`, `ParsedConfig` | Парсер читает YAML, разрешает ссылки и возвращает собранную конфигурацию. |
 | **Движок** | `engine/_runtime.py`, `engine/results.py` | `ProcessEngine`, `Result`, `OperationResult`, `ActionPreview` | Хранение экземпляров, проверка ролей, выполнение и предпросмотр переходов. |
 | **Команды и запросы** | `engine/commands.py`, `engine/service.py` | `Command`, `StartProcessCommand`, `RunActionCommand`, `ListActionsCommand`, `ProcessService` | Сессия создаёт команды. Сервис исполняет их на своём движке и пишет в журнал результаты операций. |
@@ -59,6 +59,8 @@ flowchart LR
 
 ### 4.1. Типы и значения
 
+Диаграмма классов `domain/objects` доступна в [SVG](diagrams/domain/objects.svg) и в [исходнике Mermaid](diagrams/domain/objects.mmd).
+
 * В пакете `domain/objects/` модуль `types.py` определяет типы и их совместимость, а `parameter.py` — модель параметра. Реализации `Value` в `values.py` проверяют содержимое при создании. `constraints.py` содержит ограничения параметров.
 * Примитивы: `INTEGER`, `DECIMAL`, `STRING`, списки: `ListType(element_type)`.
 * Пользовательский класс: `CustomType(id, title, parameters, parent=...)`. Пользовательские классы с одинаковым идентификатором равны и имеют одинаковый хэш.
@@ -90,10 +92,10 @@ _instances: dict[ObjectId, ProcessInstance]   # ключ = object.id
 Парсер собирает дерево `Expression` при загрузке шаблона. Каждая группа ДНФ становится узлом `And`, группы объединяет `Or`, отрицание одного предиката выражает `Not`. Переход без условия получает `Always()`. Движок и предпросмотр действий передают дерево и текущий объект в `ConditionEvaluator.evaluate(condition, obj, processes)`.
 
 - `ClassPredicate` проверяет принадлежность классу с учётом наследования.
-- `ParameterPredicate` применяет `Filled`, `SatisfiesConstraints` или `Comparison` к параметру объекта. Для отсутствующего значения результат равен `False`. Пустая строка и ноль считаются заданными. При сравнении одиночной ссылки используется идентификатор объекта, при сравнении состава — количество элементов.
+- `FilledPredicate`, `SatisfiesConstraints` и `ComparisonPredicate` читают параметр объекта и возвращают `False` для отсутствующего значения. Пустая строка и ноль считаются заданными. `ComparisonPredicate` и `CollectionValuePredicate` используют `Comparison.matches(value)`. Для одиночной ссылки сравнивается идентификатор объекта, для состава — количество элементов.
 - Путь может включать одиночные ссылки и один обход списка, например `main_item.items.animal.weight`. `CollectionPredicate` вычисляет вложенное выражение для каждого объекта состава. `SatisfiesConstraints` берёт ограничения конечного параметра из фактического класса его владельца. Для пути, который заканчивается на самой ссылке, проверяются ограничения параметра-ссылки.
 - Если путь заканчивается списком и агрегатор ещё не применён, операторы сравнения проверяют каждый элемент списка. Например, `path: numbers`, `operator: ">"`, `value: 2` и `aggregate: all` означают, что каждое число больше двух.
-- Парсер выбирает функции по полям `aggregate` и `operator` из `ConditionConfig` и связывает их с узлами при загрузке. Агрегатор получает генератор результатов. Элементы проверяются по мере чтения, поэтому `all` и `any` останавливаются, как только определён результат. Для пустого состава `all` возвращает `True`, а `any` возвращает `False`. `filled` и `satisfies_constraints` доступны как встроенные проверки.
+- Парсер выбирает функции по полям `aggregate` и `operator` из `ConditionConfig` и связывает их с узлами при загрузке. В предикатах параметров правый операнд сравнения хранится как `GroundValue` со строкой, целым числом или `Decimal`. Любой оператор получает два `Value`. Правила сравнения списков по длине и ссылок по идентификатору применяют встроенные операторы. Агрегатор получает генератор результатов. Элементы проверяются по мере чтения, поэтому `all` и `any` останавливаются, как только определён результат. Для пустого состава `all` возвращает `True`, а `any` возвращает `False`. `filled` и `satisfies_constraints` доступны как встроенные проверки.
 - `ProcessPredicate` ищет экземпляры по направленной связи текущего объекта. Отсутствующая или пустая связь даёт ложь до отрицания. Для каждого адресата отсутствие процесса или проверяемого решения даёт ложь даже при сравнении на неравенство. Агрегатор получает результаты по адресатам в порядке конфигурации.
 
 При запуске из Python можно зарегистрировать функции и использовать в YAML их имена `exactly_one` и `multiple_of`.
@@ -103,7 +105,7 @@ from fsm_workflow_engine import ConditionEvaluator, WorkflowSession
 
 evaluator = ConditionEvaluator(
     aggregators={"exactly_one": lambda results: sum(results) == 1},
-    operators={"multiple_of": lambda value, divisor: value % divisor == 0},
+    operators={"multiple_of": lambda value, divisor: value.value % divisor.value == 0},
 )
 session = WorkflowSession.from_yaml("configs/sample_config.yaml", evaluator=evaluator)
 ```
