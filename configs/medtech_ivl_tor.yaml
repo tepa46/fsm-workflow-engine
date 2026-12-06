@@ -1,0 +1,479 @@
+roles:
+  - id: service_engineer
+    title: Инженер по медицинскому оборудованию
+  - id: clinic_chief
+    title: Представитель медорганизации (зав. отделением)
+
+users:
+  - id: sokolov
+    name: Соколов Д.В.
+    roles: [service_engineer]
+  - id: morozova
+    name: Морозова Е.А.
+    roles: [clinic_chief]
+
+classes:
+  - id: oxygen_sensor
+    title: Датчик кислорода (ДК)
+    parameters:
+      - id: sensor_code
+        title: Обозначение датчика
+        type: string
+      - id: error_pct
+        title: Погрешность измерения O2 (%)
+        type: decimal
+        default: 1.0
+        constraints:
+          min: 0.0
+          max: 3.0
+
+  - id: battery_unit
+    title: Блок резервного питания (АКБ)
+    parameters:
+      - id: battery_code
+        title: Обозначение АКБ
+        type: string
+      - id: capacity_pct
+        title: Остаточная ёмкость АКБ (%)
+        type: decimal
+        default: 95.0
+        constraints:
+          min: 80.0
+          max: 100.0
+
+  - id: ventilator
+    title: Аппарат ИВЛ (базовый)
+    parameters:
+      - id: model
+        title: Модель аппарата
+        type: string
+      - id: serial_number
+        title: Заводской номер
+        type: string
+      - id: location
+        title: Подразделение / место размещения
+        type: string
+      - id: volume_deviation_pct
+        title: Отклонение дыхательного объёма (%)
+        type: decimal
+        default: 4.0
+        constraints:
+          min: 0.0
+          max: 10.0
+      - id: oxygen_sensors
+        title: Датчики кислорода
+        type: list[oxygen_sensor]
+        constraints:
+          min_quantity: 1
+          max_quantity: 2
+      - id: batteries
+        title: Блоки АКБ
+        type: list[battery_unit]
+        constraints:
+          min_quantity: 1
+          max_quantity: 2
+
+  - id: stationary_ventilator
+    title: Аппарат ИВЛ стационарный реанимационный
+    parent: ventilator
+
+  - id: portable_ventilator
+    title: Аппарат ИВЛ портативный транспортный
+    parent: ventilator
+    parameters:
+      - id: volume_deviation_pct
+        title: Отклонение дыхательного объёма (%)
+        type: decimal
+        default: 7.0
+        constraints:
+          min: 0.0
+          max: 15.0
+
+objects:
+  - id: dk-11
+    class: oxygen_sensor
+    values: {sensor_code: ДК-11, error_pct: 1.2}
+    links: {owner: [ivl-4012]}
+  - id: bp-04
+    class: battery_unit
+    values: {battery_code: БП-04, capacity_pct: 92.0}
+    links: {owner: [ivl-4012]}
+  - id: ivl-4012
+    class: stationary_ventilator
+    values:
+      model: Авента-М
+      serial_number: "4012"
+      location: ОРИТ № 1
+      volume_deviation_pct: 4.2
+      oxygen_sensors: [dk-11]
+      batteries: [bp-04]
+    links:
+      sensors: [dk-11]
+      batteries: [bp-04]
+
+  - id: dk-25
+    class: oxygen_sensor
+    values: {sensor_code: ДК-25, error_pct: 1.5}
+    links: {owner: [ivl-5108]}
+  - id: bp-19-bad
+    class: battery_unit
+    values: {battery_code: БП-19, capacity_pct: 58.0}
+    links: {owner: [ivl-5108]}
+  - id: bp-19-new
+    class: battery_unit
+    values: {battery_code: БП-19 (новый), capacity_pct: 96.0}
+    links: {owner: [ivl-5108]}
+  - id: ivl-5108
+    class: portable_ventilator
+    values:
+      model: Мобивент-Т
+      serial_number: "5108"
+      location: Выездная бригада СМП
+      volume_deviation_pct: 8.5
+      oxygen_sensors: [dk-25]
+      batteries: [bp-19-bad]
+    links:
+      sensors: [dk-25]
+      batteries: [bp-19-bad]
+
+  - id: dk-18-bad
+    class: oxygen_sensor
+    values: {sensor_code: ДК-18, error_pct: 6.4}
+    links: {owner: [ivl-4087]}
+  - id: dk-18-ok
+    class: oxygen_sensor
+    values: {sensor_code: ДК-18 (калибр.), error_pct: 1.1}
+    links: {owner: [ivl-4087]}
+  - id: bp-09
+    class: battery_unit
+    values: {battery_code: БП-09, capacity_pct: 89.0}
+    links: {owner: [ivl-4087]}
+  - id: ivl-4087
+    class: stationary_ventilator
+    values:
+      model: Авента-М
+      serial_number: "4087"
+      location: ОРИТ № 2
+      volume_deviation_pct: 5.1
+      oxygen_sensors: [dk-18-bad]
+      batteries: [bp-09]
+    links:
+      sensors: [dk-18-bad]
+      batteries: [bp-09]
+
+processes:
+  - id: sensor_lifecycle
+    title: Жизненный цикл и калибровка датчика кислорода
+    class: oxygen_sensor
+    initial_state: serviceable
+    create_roles: [service_engineer, clinic_chief]
+    states:
+      - id: serviceable
+        title: Исправен
+        roles: [service_engineer, clinic_chief]
+      - id: fault
+        title: Сбой / отказ
+        roles: [service_engineer]
+      - id: calibration
+        title: На калибровке
+        roles: [service_engineer]
+    actions:
+      - id: report_fault
+        title: Зафиксировать отказ датчика
+      - id: take_to_calibration
+        title: Принять датчик на калибровку
+      - id: calibrate
+        title: Завершить калибровку и контроль погрешности
+    predicates:
+      - id: sensor_error_ok
+        kind: param
+        path: error_pct
+        operator: satisfies_constraints
+    transitions:
+      - from: serviceable
+        action: report_fault
+        to: fault
+        emit:
+          - event: unit_fault
+            to_link: owner
+      - from: fault
+        action: take_to_calibration
+        to: calibration
+      - from: serviceable
+        on_event: start_to
+        source_link: owner
+        to: calibration
+      - from: serviceable
+        on_event: recalibrate
+        source_link: owner
+        to: calibration
+      - from: calibration
+        action: calibrate
+        to: serviceable
+        condition:
+          - - predicate: sensor_error_ok
+
+  - id: battery_lifecycle
+    title: Жизненный цикл и контроль ёмкости АКБ
+    class: battery_unit
+    initial_state: serviceable
+    create_roles: [service_engineer, clinic_chief]
+    states:
+      - id: serviceable
+        title: Исправен
+        roles: [service_engineer, clinic_chief]
+      - id: fault
+        title: Отказ АКБ
+        roles: [service_engineer]
+      - id: service
+        title: Обслуживание и тест ёмкости
+        roles: [service_engineer]
+    actions:
+      - id: report_fault
+        title: Зафиксировать отказ АКБ
+      - id: take_to_service
+        title: Принять АКБ на обслуживание
+      - id: test_ok
+        title: Подтвердить ёмкость АКБ
+    predicates:
+      - id: battery_capacity_ok
+        kind: param
+        path: capacity_pct
+        operator: satisfies_constraints
+    transitions:
+      - from: serviceable
+        action: report_fault
+        to: fault
+        emit:
+          - event: unit_fault
+            to_link: owner
+      - from: fault
+        action: take_to_service
+        to: service
+      - from: serviceable
+        on_event: start_to
+        source_link: owner
+        to: service
+      - from: serviceable
+        on_event: recalibrate
+        source_link: owner
+        to: service
+      - from: service
+        action: test_ok
+        to: serviceable
+        condition:
+          - - predicate: battery_capacity_ok
+
+  - id: stationary_ventilator_lifecycle
+    title: Эксплуатация и ТОР стационарного аппарата ИВЛ
+    class: stationary_ventilator
+    initial_state: operating
+    create_roles: [service_engineer, clinic_chief]
+    states:
+      - id: operating
+        title: В эксплуатации
+        roles: [service_engineer, clinic_chief]
+      - id: maintenance
+        title: ТО и ремонт
+        roles: [service_engineer]
+      - id: inspection
+        title: Приёмка представителем МО
+        roles: [clinic_chief]
+    actions:
+      - id: start_to
+        title: Вывести в плановое ТО
+      - id: submit_work
+        title: Предъявить аппарат после ТО
+      - id: reject_work
+        title: Вернуть на доработку
+      - id: accept_work
+        title: Принять в эксплуатацию
+    predicates:
+      - id: volume_within_limit
+        kind: param
+        path: volume_deviation_pct
+        operator: satisfies_constraints
+      - id: all_sensors_param_ok
+        kind: param
+        path: oxygen_sensors.error_pct
+        operator: satisfies_constraints
+        aggregate: all
+      - id: all_batteries_param_ok
+        kind: param
+        path: batteries.capacity_pct
+        operator: satisfies_constraints
+        aggregate: all
+      - id: sensors_serviceable
+        kind: process
+        link: sensors
+        field: state
+        operator: "="
+        value: serviceable
+        aggregate: all
+      - id: sensors_calibrated
+        kind: process
+        link: sensors
+        field: last_action
+        operator: "="
+        value: calibrate
+        aggregate: all
+      - id: batteries_serviceable
+        kind: process
+        link: batteries
+        field: state
+        operator: "="
+        value: serviceable
+        aggregate: all
+      - id: batteries_tested
+        kind: process
+        link: batteries
+        field: last_action
+        operator: "="
+        value: test_ok
+        aggregate: all
+    transitions:
+      - from: operating
+        action: start_to
+        to: maintenance
+        emit:
+          - event: start_to
+            to_link: sensors
+          - event: start_to
+            to_link: batteries
+      - from: operating
+        on_event: unit_fault
+        source_link: sensors
+        to: maintenance
+      - from: operating
+        on_event: unit_fault
+        source_link: batteries
+        to: maintenance
+      - from: maintenance
+        action: submit_work
+        to: inspection
+      - from: inspection
+        action: reject_work
+        to: maintenance
+        emit:
+          - event: recalibrate
+            to_link: sensors
+          - event: recalibrate
+            to_link: batteries
+      - from: inspection
+        action: accept_work
+        to: operating
+        condition:
+          - - predicate: volume_within_limit
+            - predicate: all_sensors_param_ok
+            - predicate: all_batteries_param_ok
+            - predicate: sensors_serviceable
+            - predicate: sensors_calibrated
+            - predicate: batteries_serviceable
+            - predicate: batteries_tested
+
+  - id: portable_ventilator_lifecycle
+    title: Эксплуатация и ТОР портативного аппарата ИВЛ
+    class: portable_ventilator
+    initial_state: operating
+    create_roles: [service_engineer, clinic_chief]
+    states:
+      - id: operating
+        title: В эксплуатации
+        roles: [service_engineer, clinic_chief]
+      - id: maintenance
+        title: ТО и ремонт
+        roles: [service_engineer]
+      - id: inspection
+        title: Приёмка представителем МО
+        roles: [clinic_chief]
+    actions:
+      - id: start_to
+        title: Вывести в плановое ТО
+      - id: submit_work
+        title: Предъявить аппарат после ТО
+      - id: reject_work
+        title: Вернуть на доработку
+      - id: accept_work
+        title: Принять в эксплуатацию
+    predicates:
+      - id: volume_within_limit
+        kind: param
+        path: volume_deviation_pct
+        operator: satisfies_constraints
+      - id: all_sensors_param_ok
+        kind: param
+        path: oxygen_sensors.error_pct
+        operator: satisfies_constraints
+        aggregate: all
+      - id: all_batteries_param_ok
+        kind: param
+        path: batteries.capacity_pct
+        operator: satisfies_constraints
+        aggregate: all
+      - id: sensors_serviceable
+        kind: process
+        link: sensors
+        field: state
+        operator: "="
+        value: serviceable
+        aggregate: all
+      - id: sensors_calibrated
+        kind: process
+        link: sensors
+        field: last_action
+        operator: "="
+        value: calibrate
+        aggregate: all
+      - id: batteries_serviceable
+        kind: process
+        link: batteries
+        field: state
+        operator: "="
+        value: serviceable
+        aggregate: all
+      - id: batteries_tested
+        kind: process
+        link: batteries
+        field: last_action
+        operator: "="
+        value: test_ok
+        aggregate: all
+    transitions:
+      - from: operating
+        action: start_to
+        to: maintenance
+        emit:
+          - event: start_to
+            to_link: sensors
+          - event: start_to
+            to_link: batteries
+      - from: operating
+        on_event: unit_fault
+        source_link: sensors
+        to: maintenance
+      - from: operating
+        on_event: unit_fault
+        source_link: batteries
+        to: maintenance
+      - from: maintenance
+        action: submit_work
+        to: inspection
+      - from: inspection
+        action: reject_work
+        to: maintenance
+        emit:
+          - event: recalibrate
+            to_link: sensors
+          - event: recalibrate
+            to_link: batteries
+      - from: inspection
+        action: accept_work
+        to: operating
+        condition:
+          - - predicate: volume_within_limit
+            - predicate: all_sensors_param_ok
+            - predicate: all_batteries_param_ok
+            - predicate: sensors_serviceable
+            - predicate: sensors_calibrated
+            - predicate: batteries_serviceable
+            - predicate: batteries_tested
