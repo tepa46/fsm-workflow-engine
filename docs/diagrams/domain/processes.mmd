@@ -1,0 +1,91 @@
+---
+config:
+  layout: elk
+  htmlLabels: false
+  theme: base
+  themeVariables:
+    primaryColor: "#eef4fb"
+    primaryBorderColor: "#7890ab"
+    primaryTextColor: "#1d2c3d"
+    lineColor: "#6d8198"
+    clusterBkg: "#f8fafc"
+    clusterBorder: "#c5d0dc"
+---
+classDiagram
+    direction TB
+
+    class ProcessInstance {
+        +CustomValue obj
+        +State state
+        +Optional~str~ last_action
+    }
+
+    namespace Workflow {
+        class ProcessTemplate {
+            +str id
+            +str title
+            +CustomType target_class
+            +State initial_state
+            +frozenset~str~ create_roles
+            +Mapping predicates
+            +transitions_for(state_id: str, action_id: str) tuple~Transition~
+            +handlers_for(state_id: str, event: str) tuple~Transition~
+        }
+
+        class State {
+            +str id
+            +str title
+            +bool is_initial
+            +bool is_final
+            +frozenset~str~ roles
+        }
+
+        class Action {
+            +str id
+            +str title
+        }
+
+        class Transition {
+            +State from_state
+            +State to_state
+            +Optional~Action~ action
+            +Expression condition
+            +Optional~str~ on_event
+            +Optional~str~ source_link
+        }
+    }
+
+    namespace Access {
+        class User {
+            +str id
+            +str name
+            +frozenset~str~ roles
+        }
+
+        class Role {
+            +str id
+            +str title
+        }
+    }
+
+    namespace Events {
+        class EmitRule {
+            +str event
+            +str to_link
+        }
+
+        class ProcessEvent {
+            +str name
+            +ObjectId source
+            +ObjectId recipient
+        }
+    }
+
+    ProcessInstance "0..*" --> "1" ProcessTemplate : template
+    ProcessTemplate --> "1..*" State : states
+    ProcessTemplate --> "0..*" Action : actions
+    ProcessTemplate --> "0..*" Transition : transitions
+    Transition --> "0..*" EmitRule : emit
+
+    State ..> Role : role IDs
+    User ..> Role : role IDs

@@ -1,0 +1,70 @@
+---
+config:
+  theme: base
+  themeVariables:
+    primaryColor: "#eef4fb"
+    primaryBorderColor: "#7890ab"
+    primaryTextColor: "#1d2c3d"
+    lineColor: "#6d8198"
+    actorBkg: "#eef4fb"
+    actorBorder: "#7890ab"
+    actorTextColor: "#1d2c3d"
+    signalColor: "#566d85"
+    signalTextColor: "#1d2c3d"
+    labelBoxBkgColor: "#eef4fb"
+    labelBoxBorderColor: "#7890ab"
+  sequence:
+    width: 190
+    actorMargin: 24
+---
+sequenceDiagram
+    participant Session as WorkflowSession
+    participant Service as ProcessService
+    participant Action as RunActionCommand
+    participant Delivery as _DeliverEventCommand
+    participant Engine as ProcessEngine
+    participant Evaluator as ConditionEvaluator
+    participant Audit as AuditLog
+
+    Session->>Service: execute(command)
+    Service->>Action: execute(engine)
+    Action->>Engine: act(user_id, object_id, action_id)
+    Engine->>Engine: Проверить доступ<br/>и найти переходы
+
+    loop Проверка допустимых кандидатов
+        Engine->>Evaluator: evaluate(condition, obj, processes)
+        Evaluator-->>Engine: Результат условия или исключение
+    end
+
+    alt Один переход подходит, связи получателей проверены
+        Engine->>Engine: Сохранить новый<br/>ProcessInstance
+        Engine-->>Action: AcceptedResult с исходящими событиями
+    else Отказ или ошибка
+        Engine-->>Action: RejectedResult или ErrorResult
+    end
+    Action-->>Service: OperationResult
+    Service->>Audit: record(LogEntry команды)
+
+    opt Успешный результат содержит события
+        Service->>Service: Поставить события в FIFO<br/>с ID записи команды
+        loop Пока в очереди есть события
+            Service->>Service: Извлечь событие<br/>и ID записи-причины
+            Service->>Delivery: execute(engine)
+            Delivery->>Engine: deliver(event)
+            Engine->>Engine: Найти обработчики<br/>и проверить источник
+            opt Есть допустимые обработчики
+                Engine->>Evaluator: evaluate(condition, obj, processes)
+                Evaluator-->>Engine: Результат условия или исключение
+            end
+            opt Доставка принята
+                Engine->>Engine: Сохранить состояние<br/>получателя
+            end
+            Engine-->>Delivery: OperationResult
+            Delivery-->>Service: OperationResult
+            Service->>Audit: record(LogEntry события с caused_by)
+            opt Доставка породила события
+                Service->>Service: Добавить события в конец FIFO<br/>с ID записи доставки
+            end
+        end
+    end
+    Service-->>Session: LogEntry исходной команды

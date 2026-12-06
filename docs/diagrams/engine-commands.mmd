@@ -1,0 +1,135 @@
+---
+config:
+  layout: elk
+  htmlLabels: false
+  theme: base
+  themeVariables:
+    primaryColor: "#eef4fb"
+    primaryBorderColor: "#7890ab"
+    primaryTextColor: "#1d2c3d"
+    lineColor: "#6d8198"
+    clusterBkg: "#f8fafc"
+    clusterBorder: "#c5d0dc"
+---
+classDiagram
+    direction TB
+
+    namespace Commands {
+        class Command~T~ {
+            <<abstract>>
+            +execute(receiver: ProcessEngine) T
+        }
+
+        class OperationCommand {
+            <<abstract>>
+            +execute(receiver) OperationResult
+        }
+
+        class QueryCommand~T~ {
+            <<abstract>>
+        }
+
+        class StartProcessCommand {
+            +str user_id
+            +ObjectId object_id
+        }
+
+        class RunActionCommand {
+            +str user_id
+            +ObjectId object_id
+            +str action_id
+        }
+
+        class CanStartCommand {
+            +str user_id
+            +ObjectId object_id
+            +execute(receiver) CanStartResult
+        }
+
+        class ListActionsCommand {
+            +str user_id
+            +ObjectId object_id
+            +execute(receiver) ListActionsResult
+        }
+
+        class ListInstancesCommand {
+            +execute(receiver) ListInstancesResult
+        }
+
+        class _DeliverEventCommand {
+            +ProcessEvent event
+            +execute(receiver) OperationResult
+        }
+    }
+
+    namespace Results {
+        class Result
+
+        class OperationResult {
+            <<abstract>>
+            +OperationKind operation
+            +OperationStatus status
+            +Optional~str~ user_id
+            +ObjectId object_id
+            +Optional~str~ action_id
+            +Optional~str~ state_before
+            +Optional~str~ state_after
+            +Optional~str~ reason
+        }
+
+        class AcceptedResult {
+            +status = accepted
+            +tuple~ProcessEvent~ events
+        }
+
+        class RejectedResult {
+            +status = rejected
+            +str reason
+        }
+
+        class ErrorResult {
+            +status = error
+            +str reason
+        }
+
+        class CanStartResult {
+            +bool allowed
+            +Optional~str~ reason
+        }
+
+        class ListActionsResult
+
+        class ListInstancesResult {
+            +Mapping instances
+        }
+
+        class ActionPreview {
+            +Action action
+            +bool allowed_by_role
+            +bool has_transition_from_state
+            +bool condition_met
+            +tuple~str~ target_states
+            +Optional~str~ reason
+            +bool executable
+        }
+    }
+
+    Command ..> Result : result bound
+
+    Command <|-- OperationCommand
+    Command <|-- QueryCommand
+    Command <|-- _DeliverEventCommand
+    OperationCommand <|-- StartProcessCommand
+    OperationCommand <|-- RunActionCommand
+    QueryCommand <|-- CanStartCommand
+    QueryCommand <|-- ListActionsCommand
+    QueryCommand <|-- ListInstancesCommand
+
+    Result <|-- OperationResult
+    Result <|-- CanStartResult
+    Result <|-- ListActionsResult
+    Result <|-- ListInstancesResult
+    OperationResult <|-- AcceptedResult
+    OperationResult <|-- RejectedResult
+    OperationResult <|-- ErrorResult
+    ListActionsResult --> "0..*" ActionPreview : actions

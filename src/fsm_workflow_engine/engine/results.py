@@ -2,9 +2,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Literal
 
 from ..domain.objects import ObjectId
 from ..domain.processes import Action, ProcessEvent, ProcessInstance
+
+
+OperationKind = Literal["start", "action", "event"]
+OperationStatus = Literal["accepted", "rejected", "error"]
 
 
 class Result(ABC):
@@ -51,30 +56,33 @@ class ListInstancesResult(Result):
 
 @dataclass(frozen=True, kw_only=True)
 class OperationResult(Result):
-    operation: str
+    operation: OperationKind
     user_id: str | None
     object_id: ObjectId
     state_before: str | None
     state_after: str | None
-    reason: str | None = None
+    reason: str | None
     action_id: str | None = None
-    events: tuple[ProcessEvent, ...] = ()
 
     @property
     @abstractmethod
-    def status(self) -> str: ...
+    def status(self) -> OperationStatus: ...
 
 
 @dataclass(frozen=True, kw_only=True)
 class AcceptedResult(OperationResult):
-    status: str = field(init=False, default="accepted")
+    status: Literal["accepted"] = field(init=False, default="accepted")
+    reason: None = field(init=False, default=None)
+    events: tuple[ProcessEvent, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class RejectedResult(OperationResult):
-    status: str = field(init=False, default="rejected")
+    status: Literal["rejected"] = field(init=False, default="rejected")
+    reason: str
 
 
 @dataclass(frozen=True, kw_only=True)
 class ErrorResult(OperationResult):
-    status: str = field(init=False, default="error")
+    status: Literal["error"] = field(init=False, default="error")
+    reason: str

@@ -10,7 +10,7 @@ from ..domain.processes import ProcessTemplate, User
 from ..evaluation import ConditionEvaluator
 from ._runtime import ProcessEngine
 from .commands import OperationCommand, QueryCommand, _DeliverEventCommand
-from .results import OperationResult, Result
+from .results import AcceptedResult, OperationResult, Result
 
 T = TypeVar("T", bound=Result)
 
@@ -44,6 +44,9 @@ class ProcessService:
 
             result = command.execute(self._engine)
             entry = self._record_command_result(result)
+            if not isinstance(result, AcceptedResult):
+                return entry
+
             pending = deque((event, entry.id) for event in result.events)
 
             while pending:
@@ -62,7 +65,8 @@ class ProcessService:
                     caused_by=parent_id,
                 )
                 self._logger.record(record)
-                pending.extend((child, record.id) for child in delivery.events)
+                if isinstance(delivery, AcceptedResult):
+                    pending.extend((child, record.id) for child in delivery.events)
 
             return entry
 

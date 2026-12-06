@@ -69,6 +69,12 @@ flowchart LR
 
 ### 4.2. Контекст выполнения в `ProcessEngine`
 
+Диаграмма классов `domain/processes` доступна в [SVG](diagrams/domain/processes.svg) и в [исходнике Mermaid](diagrams/domain/processes.mmd).
+
+Диаграмма классов команд и результатов доступна в [SVG](diagrams/engine-commands.svg) и в [исходнике Mermaid](diagrams/engine-commands.mmd).
+
+Последовательность исполнения действия, проверки условия и доставки событий показана на [диаграмме SVG](diagrams/engine-runtime.svg). [Исходник Mermaid](diagrams/engine-runtime.mmd).
+
 ```python
 _objects: dict[ObjectId, CustomValue]
 _users: dict[str, User]
@@ -79,15 +85,17 @@ _instances: dict[ObjectId, ProcessInstance]   # ключ = object.id
 
 `WorkflowSession` создаёт команды и передаёт их в `ProcessService.execute(command)`. Сервис владеет одним `ProcessEngine` и передаёт его в `command.execute(receiver)`. Движок применяет успешный переход сразу и возвращает `OperationResult` с видом операции, идентификаторами, причиной и состояниями до и после.
 
-Общий интерфейс `OperationResult` реализуют `AcceptedResult`, `RejectedResult` и `ErrorResult`. Движок преобразует исключения обработки в результаты. Сервис записывает их со статусами `accepted`, `rejected` и `error` соответственно.
+Общий интерфейс `OperationResult` реализуют `AcceptedResult`, `RejectedResult` и `ErrorResult`. Движок преобразует исключения обработки в результаты. Сервис записывает их со статусами `accepted`, `rejected` и `error` соответственно. У отказа и ошибки обязательна причина. Исходящие события принадлежат успешному результату.
 
 Все параметры конструктора `ProcessService` обязательны и передаются по имени. `objects`, `users` и `templates` берутся из `ParsedConfig`, а `evaluator` и `logger` передаются как зависимости. Сервис формирует `LogEntry` из результата операции, записывает его через `AuditLog` и возвращает сессии. При сбое журнала сервис передаёт ошибку вызывающему коду, а выполненный переход сохраняется.
 
-Каждая команда возвращает наследника `Result`. Запросы передают свои результаты клиенту без записи в аудит. `CanStartResult` содержит разрешение на старт и причину отказа, `ListActionsResult` содержит предпросмотр действий. `ListInstancesCommand` возвращает `ListInstancesResult` со снимком всех экземпляров. Нужный экземпляр клиент находит через `result.instances.get(object_id)`.
+Каждая команда возвращает наследника `Result`. Запросы передают свои результаты клиенту без записи в аудит. `CanStartResult` содержит разрешение на старт и причину отказа, `ListActionsResult` содержит предпросмотр действий. Поле `allowed_by_role` отражает совпадение ролей пользователя с ролями состояния, а `executable` — итоговую доступность действия. `ListInstancesCommand` возвращает `ListInstancesResult` со снимком всех экземпляров. Нужный экземпляр клиент находит через `result.instances.get(object_id)`.
 
 `ProcessTemplate` при создании индексирует пользовательские переходы по паре из состояния и действия. Движок получает кандидатов через `transitions_for(state_id, action_id)` и проверяет их условия в порядке объявления.
 
 ### 4.3. Условия переходов
+
+Диаграмма классов `domain/conditions` доступна в [SVG](diagrams/domain/conditions.svg) и в [исходнике Mermaid](diagrams/domain/conditions.mmd).
 
 Парсер собирает дерево `Expression` при загрузке шаблона. Каждая группа ДНФ становится узлом `And`, группы объединяет `Or`, отрицание одного предиката выражает `Not`. Переход без условия получает `Always()`. Движок и предпросмотр действий передают дерево и текущий объект в `ConditionEvaluator.evaluate(condition, obj, processes)`.
 
@@ -159,7 +167,8 @@ classDiagram
     ProcessEngine --> ConditionEvaluator
     ProcessPredicate --|> Expression
     ProcessPredicate ..> ProcessInstance : state и last_action
-    OperationResult --> ProcessEvent : порождённые сообщения
+    AcceptedResult --|> OperationResult
+    AcceptedResult --> ProcessEvent : порождённые сообщения
     ProcessService --> AuditLog : команды и доставки
 ```
 
