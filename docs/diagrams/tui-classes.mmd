@@ -1,0 +1,50 @@
+classDiagram
+    direction LR
+
+    class WorkflowTeaApp {
+        +action_choose_user()
+        +action_session_menu()
+        +action_toggle_expand_log()
+    }
+    class TeaModel {
+        +current_user_id
+        +current_object_id
+        +expanded_log
+    }
+    class ObjectTable {
+        +pointed_object
+        +on_start_process_msg()
+    }
+    class ActionButton {
+        +target
+        +action_id
+    }
+    class SelectionModal
+    class ChoiceInputModal
+    class WorkflowSession {
+        +start_process()
+        +run_action()
+        +list_actions()
+    }
+    class ProcessService {
+        +execute(command)
+    }
+    class ProcessEngine
+    class TerminalAudit {
+        +enqueue(entries)
+        +flush()
+    }
+    class JsonLinesLog {
+        +record(entry)
+    }
+
+    WorkflowTeaApp *-- TeaModel : состояние экрана
+    WorkflowTeaApp *-- ObjectTable : выбор объекта
+    WorkflowTeaApp *-- ActionButton : действия с целью
+    WorkflowTeaApp ..> SelectionModal : выбор роли и меню
+    WorkflowTeaApp ..> ChoiceInputModal : ввод параметра и метаданных
+    WorkflowTeaApp --> WorkflowSession : команды и запросы
+    WorkflowSession *-- ProcessService
+    ProcessService *-- ProcessEngine
+    WorkflowTeaApp o-- TerminalAudit : опциональный JSONL
+    TerminalAudit *-- JsonLinesLog : дозапись очереди

@@ -1,0 +1,56 @@
+classDiagram
+    direction LR
+
+    class UpdateParameterCommand {
+        +user_id
+        +object_id
+        +parameter_id
+        +value
+        +execute(receiver)
+    }
+    class ProcessEngine {
+        +update_parameter()
+        -_objects_with_update()
+    }
+    class ProcessService {
+        +execute(command)
+    }
+    class ProcessInstance {
+        +obj
+        +template
+        +state
+        +last_action
+    }
+    class CustomType {
+        +parent
+        +declared_parameters
+        +parameters
+    }
+    class Parameter {
+        +id
+        +type
+        +default
+        +constraints
+    }
+    class CustomValue {
+        +id
+        +type
+        +value
+        +links
+        +with_values(updates)
+    }
+    class LogEntry {
+        +object_id
+        +parameter_changes
+        +metadata
+    }
+
+    CustomType --> CustomType : parent
+    CustomType o-- Parameter : эффективная схема
+    CustomValue --> CustomType : тип объекта
+    ProcessEngine o-- CustomValue : текущие объекты
+    ProcessEngine o-- ProcessInstance : запущенные процессы
+    ProcessInstance --> CustomValue : текущий снимок
+    UpdateParameterCommand ..> ProcessEngine : передаёт обновление
+    ProcessService *-- ProcessEngine : исполнитель
+    ProcessService ..> LogEntry : записывает результат команды

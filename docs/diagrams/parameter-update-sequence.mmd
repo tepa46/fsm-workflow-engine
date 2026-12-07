@@ -1,0 +1,33 @@
+sequenceDiagram
+    actor U as Сервисный инженер
+    participant UI as TUI
+    participant S as WorkflowSession
+    participant C as ProcessService
+    participant E as ProcessEngine
+    participant A as TerminalAudit
+
+    Note over UI,E: ДК-18 на калибровке. При 6.4% переход заблокирован.
+    U->>UI: Записать error_pct = 1.1 у dk-18-bad
+    UI->>S: update_parameter(пользователь, объект, параметр, значение)
+    S->>C: execute(UpdateParameterCommand)
+    C->>E: Проверить права и тип, обновить замер
+    E->>E: Новый снимок с тем же ObjectId и обновлённые ссылки
+    Note right of E: Состояние калибровки не меняется
+    E-->>C: Принято, 6.4 → 1.1
+    C->>C: Запись изменения в памяти
+    C-->>S: LogEntry с before и after
+    S-->>UI: Результат и запись аудита
+    opt Запрошен файл JSONL
+        UI->>A: Поставить запись в очередь и записать
+        alt Файл доступен
+            A-->>UI: Запись добавлена в JSONL
+        else Файл недоступен
+            A-->>UI: Запись ждёт повторной отправки
+            Note over UI,A: Выполненная команда остаётся в сессии
+        end
+    end
+    UI->>S: Пересчитать доступные действия
+    S-->>UI: Калибровка теперь доступна
+    U->>UI: Завершить калибровку
+    UI->>S: run_action(пользователь, dk-18-bad, calibrate)
+    S-->>UI: Датчик исправен. Приёмка аппарата читает новый замер.
