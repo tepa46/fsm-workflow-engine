@@ -25,12 +25,12 @@ class GroundType(Type):
     def is_a(self, ancestor: Type) -> bool:
         return self == ancestor
 
-    def python_type(self) -> type:
-        python_type = _PYTHON_TYPES.get(self.id)
-        if python_type is None:
+    def raw_type(self) -> type:
+        raw_type = _PYTHON_TYPES.get(self.id)
+        if raw_type is None:
             raise TypeError(f"Неизвестный примитивный тип {self.id!r}")
 
-        return python_type
+        return raw_type
 
 
 INTEGER = GroundType("integer", "Целое число")

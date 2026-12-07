@@ -6,7 +6,7 @@ from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, HorizontalScroll, Vertical
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Label, Log, Static
@@ -191,14 +191,11 @@ class WorkflowTeaApp(App[None]):
     }
     #object-card {
         height: auto;
-        min-height: 9;
-        padding: 1;
-        margin-bottom: 1;
+        padding: 0 1;
         border: round $accent;
     }
-    #actions-bar {
-        height: auto;
-        margin-bottom: 1;
+    #session-controls, #actions-bar {
+        height: 4;
     }
     #audit-log {
         height: 1fr;
@@ -266,12 +263,13 @@ class WorkflowTeaApp(App[None]):
                 yield DataTable(id="objects-table", cursor_type="row")
             with Vertical(id="right-pane"):
                 yield Static("", id="object-card")
-                with Horizontal(id="actions-bar"):
+                with HorizontalScroll(id="session-controls"):
                     yield Button("Start (s)", id="btn-start", variant="primary")
                     yield Button("Окно объекта (o)", id="btn-modal")
                     yield Button("Swap (m)", id="btn-swap")
                     yield Button("Reload (l)", id="btn-reload")
                     yield Button("Reset (r)", id="btn-reset", variant="warning")
+                yield HorizontalScroll(id="actions-bar")
                 yield Label("Журнал аудита (LogEntry)", id="log-title")
                 yield Log(id="audit-log", highlight=True)
         yield Footer()
@@ -509,19 +507,10 @@ class WorkflowTeaApp(App[None]):
             return
 
         summary = self._session.describe_object(oid)
-        lines = [
-            f"Объект: {summary.object_id}",
-            f"Класс: {summary.class_title} ({summary.class_id})",
-            (
-                f"Процесс: запущен в {summary.state_id}"
-                if summary.running
-                else ("не запущен" if summary.has_template else "шаблон отсутствует")
-            ),
-            f"Последнее действие: {summary.last_action or '-'}",
-            f"Параметры: {summary.values}",
-            f"Связи: {summary.links}",
-        ]
-        card.update("\n".join(lines))
+        state = summary.state_title or (
+            "не запущен" if summary.has_template else "шаблон отсутствует"
+        )
+        card.update(f"Объект: {summary.object_id}\nПроцесс: {state}")
 
         self.run_worker(self._rebuild_action_buttons(uid, oid, summary), exclusive=True, group="buttons")
 
@@ -535,10 +524,9 @@ class WorkflowTeaApp(App[None]):
             return
         self._rebuilding_buttons = True
         try:
-            bar = self.query_one("#actions-bar", Horizontal)
-            dynamic_buttons = [child for child in bar.children if child.id and child.id.startswith("act-")]
-            if dynamic_buttons:
-                await bar.remove_children(dynamic_buttons)
+            bar = self.query_one("#actions-bar", HorizontalScroll)
+            await bar.remove_children()
+            bar.display = False
 
             btn_start = self.query_one("#btn-start", Button)
             if uid is None:
@@ -553,19 +541,23 @@ class WorkflowTeaApp(App[None]):
             actions = self._session.list_actions(uid, oid)
             new_buttons: list[Button] = []
             for item in actions:
-                targets = ",".join(item.target_states) if item.target_states else "?"
-                label = f"{item.action.id} -> {targets}"
+                if not item.has_transition_from_state:
+                    continue
+
                 enabled = item.executable
                 btn = Button(
-                    label,
+                    item.action.title,
                     id=f"act-{item.action.id}",
                     variant="success" if enabled else "default",
                 )
                 btn.disabled = not enabled
+                btn.tooltip = item.reason or ", ".join(item.target_states)
                 new_buttons.append(btn)
 
             if new_buttons:
                 await bar.mount(*new_buttons)
+                bar.display = True
+                bar.scroll_home(animate=False)
         finally:
             self._rebuilding_buttons = False
 

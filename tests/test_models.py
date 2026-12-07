@@ -291,8 +291,10 @@ class TestParameters:
     )
     def test_contradictory_bounds_fail_at_evaluation(self, value, constraints):
         parameter = Parameter("p", "Параметр", value.type, constraints=constraints)
+        item_type = CustomType("item", "Объект", [parameter])
+        obj = CustomValue(ObjectId("item-1"), item_type, {"p": value})
 
-        assert not SatisfiesConstraints().matches(value, parameter)
+        assert not SatisfiesConstraints("p").evaluate(obj)
 
     def test_incompatible_defaults_rejected(self):
         base = CustomType("base", "База")
@@ -346,9 +348,9 @@ class TestCustomTypeInheritance:
     def test_equivalent_ground_type_validates_its_value(self):
         integer = GroundType("integer", "Количество")
         assert integer == INTEGER
-        assert integer.python_type() is int
-        assert DECIMAL.python_type() is Decimal
-        assert STRING.python_type() is str
+        assert integer.raw_type() is int
+        assert DECIMAL.raw_type() is Decimal
+        assert STRING.raw_type() is str
         assert GroundValue(42, ground_type=integer) == GroundValue(42, ground_type=INTEGER)
         with pytest.raises(TypeError):
             GroundValue("42", ground_type=integer)

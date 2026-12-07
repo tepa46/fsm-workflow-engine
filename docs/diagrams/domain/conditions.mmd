@@ -1,0 +1,104 @@
+---
+config:
+  layout: elk
+  htmlLabels: false
+  theme: base
+  themeVariables:
+    primaryColor: "#eef4fb"
+    primaryBorderColor: "#7890ab"
+    primaryTextColor: "#1d2c3d"
+    lineColor: "#6d8198"
+    clusterBkg: "#f8fafc"
+    clusterBorder: "#c5d0dc"
+---
+classDiagram
+    direction LR
+
+    class Expression {
+        <<abstract>>
+        +evaluate(obj: CustomValue, processes: ProcessContext) bool
+    }
+
+    namespace Logic {
+        class Always
+
+        class _ExpressionGroup {
+            <<abstract>>
+            +tuple~Expression~ items
+        }
+
+        class And
+        class Or
+
+        class Not {
+            +Expression inner
+        }
+    }
+
+    namespace ObjectPredicates {
+        class ClassPredicate {
+            +CustomType target_class
+        }
+
+        class FilledPredicate {
+            +str parameter_id
+        }
+
+        class SatisfiesConstraints {
+            +str parameter_id
+        }
+
+        class ComparisonPredicate {
+            +str parameter_id
+        }
+    }
+
+    namespace PathPredicates {
+        class ReferencePredicate {
+            +str reference
+            +Expression parameter
+        }
+
+        class CollectionPredicate {
+            +str collection
+            +Expression inner
+            +Aggregate aggregate
+        }
+
+        class CollectionValuePredicate {
+            +str collection
+            +Aggregate aggregate
+        }
+    }
+
+    class ProcessPredicate {
+        +str link
+        +str field
+        +Aggregate aggregate
+    }
+
+    class Comparison {
+        +ComparisonOperator operator
+        +Value operand
+        +matches(value: Value) bool
+    }
+
+    Expression <|-- Always
+    Expression <|-- _ExpressionGroup
+    Expression <|-- Not
+    _ExpressionGroup <|-- And
+    _ExpressionGroup <|-- Or
+
+    Expression <|-- ClassPredicate
+    Expression <|-- FilledPredicate
+    Expression <|-- SatisfiesConstraints
+    Expression <|-- ComparisonPredicate
+
+    Expression <|-- ReferencePredicate
+    Expression <|-- CollectionPredicate
+    Expression <|-- CollectionValuePredicate
+    Expression <|-- ProcessPredicate
+
+    ComparisonPredicate --> "1" Comparison : comparison
+    CollectionValuePredicate --> "1" Comparison : comparison
+    ProcessPredicate --> "1" Comparison : comparison

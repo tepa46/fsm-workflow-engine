@@ -1,0 +1,110 @@
+---
+config:
+  layout: elk
+  htmlLabels: false
+  theme: base
+  themeVariables:
+    primaryColor: "#eef4fb"
+    primaryBorderColor: "#7890ab"
+    primaryTextColor: "#1d2c3d"
+    lineColor: "#6d8198"
+    clusterBkg: "#f8fafc"
+    clusterBorder: "#c5d0dc"
+---
+classDiagram
+    direction TB
+
+    namespace Values {
+        class Value {
+            <<abstract>>
+            +Type type
+            +object value
+            +validate_payload(raw: object) None
+        }
+
+        class GroundValue
+        class ListValue {
+            +tuple~Value~ value
+        }
+
+        class CustomValue {
+            +ObjectId id
+            +Mapping value
+            +Mapping links
+        }
+    }
+
+    namespace Types {
+        class Type {
+            <<abstract>>
+            +str id
+            +str title
+            +is_a(ancestor: Type) bool
+        }
+
+        class GroundType {
+            +raw_type() type
+        }
+
+        class ListType {
+            +Type element_type
+        }
+
+        class CustomType {
+            +Optional~CustomType~ parent
+            +Mapping parameters
+        }
+    }
+
+    namespace Parameters {
+        class Parameter {
+            +str id
+            +str title
+            +Type type
+            +Optional~Value~ default
+            +validate_value_type(value: Value) None
+        }
+
+        class Constraint {
+            <<abstract>>
+            +supports(param_type: Type) bool
+            +check(value: Any) bool
+        }
+
+        class Min {
+            +int | Decimal minimum
+        }
+
+        class Max {
+            +int | Decimal maximum
+        }
+
+        class MinQuantity {
+            +int minimum
+        }
+
+        class MaxQuantity {
+            +int maximum
+        }
+    }
+
+    Value <|-- GroundValue
+    Value <|-- ListValue
+    Value <|-- CustomValue
+
+    Type <|-- GroundType
+    Type <|-- ListType
+    Type <|-- CustomType
+
+    GroundValue "0..*" --> "1" GroundType : type
+    ListValue "0..*" --> "1" ListType : type
+    CustomValue "0..*" --> "1" CustomType : type
+
+    CustomType --> "0..*" Parameter : declared_parameters
+    Parameter --> "0..*" Constraint : constraints
+
+    Constraint <|-- Min
+    Constraint <|-- Max
+    Constraint <|-- MinQuantity
+    Constraint <|-- MaxQuantity
+

@@ -14,6 +14,7 @@ from .results import (
     CanStartResult,
     ErrorResult,
     ListActionsResult,
+    OperationKind,
     OperationResult,
     RejectedResult,
 )
@@ -81,15 +82,17 @@ class ProcessEngine:
         if instance is None:
             return ListActionsResult(actions=())
 
+        allowed_by_role = False
         access_error = None
         try:
             user, _ = self._resolve_command_targets(user_id, object_id)
+            allowed_by_role = not user.roles.isdisjoint(instance.state.roles)
             self._require_action_access(user, instance)
         except (_OperationRejected, ValueError) as error:
             access_error = str(error)
 
         actions = tuple(
-            self._preview_action(instance, action_id, access_error)
+            self._preview_action(instance, action_id, allowed_by_role=allowed_by_role, access_error=access_error)
             for action_id in instance.template.actions
         )
         return ListActionsResult(actions=actions)
@@ -97,7 +100,7 @@ class ProcessEngine:
     def _execute(
         self,
         *,
-        operation: str,
+        operation: OperationKind,
         user_id: str | None,
         object_id: ObjectId,
         prepare: Callable[[ProcessInstance | None], tuple[ProcessInstance, tuple[ProcessEvent, ...]]],
@@ -105,32 +108,35 @@ class ProcessEngine:
     ) -> OperationResult:
         instance = self._instances.get(object_id) if isinstance(object_id, str) else None
         state_before = instance.state.id if instance is not None else None
-        state_after = state_before
-        events: tuple[ProcessEvent, ...] = ()
-        result_type: type[OperationResult]
+        failure: type[RejectedResult] | type[ErrorResult]
 
         try:
             next_instance, events = prepare(instance)
         except _OperationRejected as error:
-            result_type = RejectedResult
+            failure = RejectedResult
             reason = str(error)
         except Exception as error:
-            result_type = ErrorResult
+            failure = ErrorResult
             reason = str(error) or type(error).__name__
         else:
-            state_after = next_instance.state.id
             self._instances[object_id] = next_instance
-            result_type = AcceptedResult
-            reason = None
+            return AcceptedResult(
+                operation=operation,
+                user_id=user_id,
+                object_id=object_id,
+                state_before=state_before,
+                state_after=next_instance.state.id,
+                action_id=action_id,
+                events=events,
+            )
 
-        return result_type(
+        return failure(
             operation=operation,
             user_id=user_id,
             object_id=object_id,
             state_before=state_before,
-            state_after=state_after,
+            state_after=state_before,
             reason=reason,
-            events=events,
             action_id=action_id,
         )
 
@@ -230,7 +236,7 @@ class ProcessEngine:
         return tuple(events)
 
     def _preview_action(
-        self, instance: ProcessInstance, action_id: str, access_error: str | None,
+        self, instance: ProcessInstance, action_id: str, *, allowed_by_role: bool, access_error: str | None,
     ) -> ActionPreview:
         candidates = instance.template.transitions_for(instance.state.id, action_id)
         enabled: list[Transition] = []
@@ -254,7 +260,7 @@ class ProcessEngine:
 
         return ActionPreview(
             action=instance.template.actions[action_id],
-            allowed_by_role=access_error is None,
+            allowed_by_role=allowed_by_role,
             has_transition_from_state=bool(candidates),
             condition_met=bool(enabled),
             target_states=tuple(dict.fromkeys(tr.to_state.id for tr in (enabled or candidates))),

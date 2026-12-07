@@ -16,7 +16,7 @@
 |---|---|---|---|
 | **Объекты** | `domain/objects/` | `Type`, `Value`, `CustomValue`, `CustomType`, `Parameter`, `Constraint` | Типы и значения, наследование параметров, состав и ограничения. |
 | **Процессы** | `domain/processes/` | `Role`, `User`, `State`, `Transition`, `ProcessTemplate`, `ProcessInstance`, `ProcessEvent` | Шаблоны, переходы, состояние экземпляров, события и права участников процессов. |
-| **Условия** | `domain/conditions/`, `evaluation/` | `Expression`, предикаты, `ValueCheck`, `ConditionConfig`, `ConditionEvaluator` | Выражения определены в домене. Пакет `evaluation` содержит реестр функций и вычислитель условий для движка. |
+| **Условия** | `domain/conditions/`, `evaluation/` | `Expression`, предикаты, `Comparison`, `ConditionConfig`, `ConditionEvaluator` | Выражения определены в домене. Пакет `evaluation` содержит реестр функций и вычислитель условий для движка. |
 | **Парсер** | `parser/parser.py`, `domain/configuration.py` | `load_config_yaml`, `ParsedConfig` | Парсер читает YAML, разрешает ссылки и возвращает собранную конфигурацию. |
 | **Движок** | `engine/_runtime.py`, `engine/results.py` | `ProcessEngine`, `Result`, `OperationResult`, `ActionPreview` | Хранение экземпляров, проверка ролей, выполнение и предпросмотр переходов. |
 | **Команды и запросы** | `engine/commands.py`, `engine/service.py` | `Command`, `StartProcessCommand`, `RunActionCommand`, `ListActionsCommand`, `ProcessService` | Сессия создаёт команды. Сервис исполняет их на своём движке и пишет в журнал результаты операций. |
@@ -59,6 +59,8 @@ flowchart LR
 
 ### 4.1. Типы и значения
 
+Диаграмма классов `domain/objects` доступна в [SVG](diagrams/domain/objects.svg) и в [исходнике Mermaid](diagrams/domain/objects.mmd).
+
 * В пакете `domain/objects/` модуль `types.py` определяет типы и их совместимость, а `parameter.py` — модель параметра. Реализации `Value` в `values.py` проверяют содержимое при создании. `constraints.py` содержит ограничения параметров.
 * Примитивы: `INTEGER`, `DECIMAL`, `STRING`, списки: `ListType(element_type)`.
 * Пользовательский класс: `CustomType(id, title, parameters, parent=...)`. Пользовательские классы с одинаковым идентификатором равны и имеют одинаковый хэш.
@@ -66,6 +68,12 @@ flowchart LR
 * Объект предметной области: `CustomValue(ObjectId("order-1"), supply_order_t, values={...}, links={"customer": [ObjectId("company-1")]})`. Реестр объектов и связи используют `ObjectId`.
 
 ### 4.2. Контекст выполнения в `ProcessEngine`
+
+Диаграмма классов `domain/processes` доступна в [SVG](diagrams/domain/processes.svg) и в [исходнике Mermaid](diagrams/domain/processes.mmd).
+
+Диаграмма классов команд и результатов доступна в [SVG](diagrams/engine-commands.svg) и в [исходнике Mermaid](diagrams/engine-commands.mmd).
+
+Последовательность исполнения действия, проверки условия и доставки событий показана на [диаграмме SVG](diagrams/engine-runtime.svg). [Исходник Mermaid](diagrams/engine-runtime.mmd).
 
 ```python
 _objects: dict[ObjectId, CustomValue]
@@ -77,23 +85,25 @@ _instances: dict[ObjectId, ProcessInstance]   # ключ = object.id
 
 `WorkflowSession` создаёт команды и передаёт их в `ProcessService.execute(command)`. Сервис владеет одним `ProcessEngine` и передаёт его в `command.execute(receiver)`. Движок применяет успешный переход сразу и возвращает `OperationResult` с видом операции, идентификаторами, причиной и состояниями до и после.
 
-Общий интерфейс `OperationResult` реализуют `AcceptedResult`, `RejectedResult` и `ErrorResult`. Движок преобразует исключения обработки в результаты. Сервис записывает их со статусами `accepted`, `rejected` и `error` соответственно.
+Общий интерфейс `OperationResult` реализуют `AcceptedResult`, `RejectedResult` и `ErrorResult`. Движок преобразует исключения обработки в результаты. Сервис записывает их со статусами `accepted`, `rejected` и `error` соответственно. У отказа и ошибки обязательна причина. Исходящие события принадлежат успешному результату.
 
 Все параметры конструктора `ProcessService` обязательны и передаются по имени. `objects`, `users` и `templates` берутся из `ParsedConfig`, а `evaluator` и `logger` передаются как зависимости. Сервис формирует `LogEntry` из результата операции, записывает его через `AuditLog` и возвращает сессии. При сбое журнала сервис передаёт ошибку вызывающему коду, а выполненный переход сохраняется.
 
-Каждая команда возвращает наследника `Result`. Запросы передают свои результаты клиенту без записи в аудит. `CanStartResult` содержит разрешение на старт и причину отказа, `ListActionsResult` содержит предпросмотр действий. `ListInstancesCommand` возвращает `ListInstancesResult` со снимком всех экземпляров. Нужный экземпляр клиент находит через `result.instances.get(object_id)`.
+Каждая команда возвращает наследника `Result`. Запросы передают свои результаты клиенту без записи в аудит. `CanStartResult` содержит разрешение на старт и причину отказа, `ListActionsResult` содержит предпросмотр действий. Поле `allowed_by_role` отражает совпадение ролей пользователя с ролями состояния, а `executable` — итоговую доступность действия. `ListInstancesCommand` возвращает `ListInstancesResult` со снимком всех экземпляров. Нужный экземпляр клиент находит через `result.instances.get(object_id)`.
 
 `ProcessTemplate` при создании индексирует пользовательские переходы по паре из состояния и действия. Движок получает кандидатов через `transitions_for(state_id, action_id)` и проверяет их условия в порядке объявления.
 
 ### 4.3. Условия переходов
 
+Диаграмма классов `domain/conditions` доступна в [SVG](diagrams/domain/conditions.svg) и в [исходнике Mermaid](diagrams/domain/conditions.mmd).
+
 Парсер собирает дерево `Expression` при загрузке шаблона. Каждая группа ДНФ становится узлом `And`, группы объединяет `Or`, отрицание одного предиката выражает `Not`. Переход без условия получает `Always()`. Движок и предпросмотр действий передают дерево и текущий объект в `ConditionEvaluator.evaluate(condition, obj, processes)`.
 
 - `ClassPredicate` проверяет принадлежность классу с учётом наследования.
-- `ParameterPredicate` применяет `Filled`, `SatisfiesConstraints` или `Comparison` к параметру объекта. Для отсутствующего значения результат равен `False`. Пустая строка и ноль считаются заданными. При сравнении одиночной ссылки используется идентификатор объекта, при сравнении состава — количество элементов.
+- `FilledPredicate`, `SatisfiesConstraints` и `ComparisonPredicate` читают параметр объекта и возвращают `False` для отсутствующего значения. Пустая строка и ноль считаются заданными. `ComparisonPredicate` и `CollectionValuePredicate` используют `Comparison.matches(value)`. Для одиночной ссылки сравнивается идентификатор объекта, для состава — количество элементов.
 - Путь может включать одиночные ссылки и один обход списка, например `main_item.items.animal.weight`. `CollectionPredicate` вычисляет вложенное выражение для каждого объекта состава. `SatisfiesConstraints` берёт ограничения конечного параметра из фактического класса его владельца. Для пути, который заканчивается на самой ссылке, проверяются ограничения параметра-ссылки.
 - Если путь заканчивается списком и агрегатор ещё не применён, операторы сравнения проверяют каждый элемент списка. Например, `path: numbers`, `operator: ">"`, `value: 2` и `aggregate: all` означают, что каждое число больше двух.
-- Парсер выбирает функции по полям `aggregate` и `operator` из `ConditionConfig` и связывает их с узлами при загрузке. Агрегатор получает генератор результатов. Элементы проверяются по мере чтения, поэтому `all` и `any` останавливаются, как только определён результат. Для пустого состава `all` возвращает `True`, а `any` возвращает `False`. `filled` и `satisfies_constraints` доступны как встроенные проверки.
+- Парсер выбирает функции по полям `aggregate` и `operator` из `ConditionConfig` и связывает их с узлами при загрузке. В предикатах параметров правый операнд сравнения хранится как `GroundValue` со строкой, целым числом или `Decimal`. Любой оператор получает два `Value`. Правила сравнения списков по длине и ссылок по идентификатору применяют встроенные операторы. Агрегатор получает генератор результатов. Элементы проверяются по мере чтения, поэтому `all` и `any` останавливаются, как только определён результат. Для пустого состава `all` возвращает `True`, а `any` возвращает `False`. `filled` и `satisfies_constraints` доступны как встроенные проверки.
 - `ProcessPredicate` ищет экземпляры по направленной связи текущего объекта. Отсутствующая или пустая связь даёт ложь до отрицания. Для каждого адресата отсутствие процесса или проверяемого решения даёт ложь даже при сравнении на неравенство. Агрегатор получает результаты по адресатам в порядке конфигурации.
 
 При запуске из Python можно зарегистрировать функции и использовать в YAML их имена `exactly_one` и `multiple_of`.
@@ -103,7 +113,7 @@ from fsm_workflow_engine import ConditionEvaluator, WorkflowSession
 
 evaluator = ConditionEvaluator(
     aggregators={"exactly_one": lambda results: sum(results) == 1},
-    operators={"multiple_of": lambda value, divisor: value % divisor == 0},
+    operators={"multiple_of": lambda value, divisor: value.value % divisor.value == 0},
 )
 session = WorkflowSession.from_yaml("configs/sample_config.yaml", evaluator=evaluator)
 ```
@@ -128,7 +138,7 @@ session = WorkflowSession.from_yaml("configs/sample_config.yaml", evaluator=eval
 
 ## 6. Взаимодействие заказа и заказчика
 
-В конфигурации `configs/interacting_orders.yaml` заказ находит заказчика по связи `customer`, фирма находит заказы по собственной связи `orders`. Менеджер подтверждает заказ с допустимой суммой, когда фирма находится в состоянии `verified` и её последнее успешное пользовательское действие — `approve`. После повторной проверки требуется новая команда менеджера.
+В конфигурации `configs/3-1-2/interacting_orders.yaml` заказ находит заказчика по связи `customer`, фирма находит заказы по собственной связи `orders`. Менеджер подтверждает заказ с допустимой суммой, когда фирма находится в состоянии `verified` и её последнее успешное пользовательское действие — `approve`. После повторной проверки требуется новая команда менеджера.
 
 ```mermaid
 flowchart LR
@@ -157,7 +167,8 @@ classDiagram
     ProcessEngine --> ConditionEvaluator
     ProcessPredicate --|> Expression
     ProcessPredicate ..> ProcessInstance : state и last_action
-    OperationResult --> ProcessEvent : порождённые сообщения
+    AcceptedResult --|> OperationResult
+    AcceptedResult --> ProcessEvent : порождённые сообщения
     ProcessService --> AuditLog : команды и доставки
 ```
 

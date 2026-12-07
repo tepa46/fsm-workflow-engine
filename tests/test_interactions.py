@@ -9,7 +9,7 @@ from fsm_workflow_engine import ConditionEvaluator, ConfigParseError, WorkflowSe
 from fsm_workflow_engine.api import WorkflowWebService
 
 
-CONFIG = Path(__file__).resolve().parents[1] / "configs/interacting_orders.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "configs/3-1-2/interacting_orders.yaml"
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_linked_predicate(config, field, op, value, aggregate, links, started, n
     config["objects"][0]["links"] = {} if links is None else {"customer": links}
     order = config["processes"][0]
     order["predicates"][1].update(field=field, operator=op, value=value, aggregate=aggregate)
-    order["transitions"][0]["condition"] = [[{"predicate": "verified", "negated": negated}]]
+    order["transitions"][0]["condition"] = [[{"predicate": "customer_verified", "negated": negated}]]
     evaluator = ConditionEvaluator(aggregators={"exactly_one": lambda results: sum(results) == 1})
     session = WorkflowSession.from_dict(config, evaluator=evaluator)
     session.start_process("ivanov", "order-1")
@@ -124,10 +124,10 @@ def test_failed_delivery_does_not_block_another_recipient(config, failure, statu
     elif failure == "ambiguous":
         bad_order["transitions"].append(deepcopy(handler))
     elif failure == "condition_false":
-        handler["condition"] = [[{"predicate": "approved"}]]
+        handler["condition"] = [[{"predicate": "customer_approved"}]]
     elif failure == "evaluation_error":
         bad_order["predicates"][1]["aggregate"] = "broken"
-        handler["condition"] = [[{"predicate": "verified"}]]
+        handler["condition"] = [[{"predicate": "customer_verified"}]]
         bad_order["transitions"][0].pop("condition")
     elif failure == "missing_emit_link":
         handler["emit"] = [{"event": "unexpected", "to_link": "empty"}]

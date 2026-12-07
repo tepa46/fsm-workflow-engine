@@ -1,0 +1,138 @@
+classes:
+  - id: order_item
+    title: Позиция заказа
+    parameters:
+      - {id: sku, title: Артикул, type: string}
+      - id: quantity
+        title: Количество
+        type: integer
+        default: 1
+        constraints: {min: 1, max: 1000}
+
+  - id: base_order
+    title: Базовый заказ
+    parameters:
+      - id: total_amount
+        title: Сумма заказа
+        type: decimal
+        constraints: {min: 100, max: 1000000}
+      - {id: priority, title: Приоритет, type: string, default: standard}
+      - {id: status, title: Статус заказа, type: string, default: active}
+
+  - id: supply_order
+    title: Заказ на поставку стандартной продукции
+    parent: base_order
+    parameters:
+      - id: total_amount
+        title: Сумма заказа на стандартную продукцию
+        type: decimal
+        constraints: {min: 100, max: 500000}
+      - id: items
+        title: Позиции заказа
+        type: list[order_item]
+
+objects:
+  - id: order-1
+    class: supply_order
+    values: {total_amount: 15000.50, items: [item-1, item-2]}
+  - id: order-express
+    class: supply_order
+    values: {total_amount: 25000, priority: express, items: [item-1, item-2]}
+  - id: order-over-limit
+    class: supply_order
+    values: {total_amount: 750000, items: [item-1, item-2]}
+  - id: order-invalid-quantity
+    class: supply_order
+    values: {total_amount: 15000.50, items: [item-1, item-over-limit]}
+  - id: order-on-hold
+    class: supply_order
+    values: {total_amount: 15000.50, status: on_hold, items: [item-1, item-2]}
+  - id: item-1
+    class: order_item
+    values: {sku: 6204-2RS, quantity: 10}
+  - id: item-2
+    class: order_item
+    values: {sku: 6305-ZZ}
+  - id: item-over-limit
+    class: order_item
+    values: {sku: 6305-ZZ, quantity: 1001}
+
+roles:
+  - {id: manager, title: Менеджер}
+  - {id: reviewer, title: Согласующий}
+  - {id: decision_maker, title: Руководитель}
+  - {id: executor, title: Исполнитель}
+
+users:
+  - {id: ivanov, name: Иванов, roles: [manager]}
+  - {id: petrov, name: Петров, roles: [reviewer]}
+  - {id: sidorov, name: Сидоров, roles: [decision_maker, executor]}
+
+processes:
+  - id: supply_order_flow
+    title: Управление заказом на поставку стандартной продукции
+    class: supply_order
+    create_roles: [manager]
+    initial_state: registration
+    states:
+      - {id: registration, title: Регистрация, is_initial: true, roles: [manager]}
+      - {id: composition, title: Согласование состава, roles: [reviewer]}
+      - {id: price, title: Согласование цены, roles: [reviewer]}
+      - {id: delivery, title: Согласование графика поставки, roles: [reviewer]}
+      - {id: payment, title: Согласование графика оплаты, roles: [reviewer]}
+      - {id: review_postponed, title: Отложенное рассмотрение, roles: [reviewer]}
+      - {id: decision, title: Решение о выполнении, roles: [decision_maker]}
+      - {id: execution_postponed, title: Отложенное выполнение, roles: [decision_maker]}
+      - {id: execution, title: Выполнение, roles: [executor]}
+      - {id: done, title: Выполнено, is_final: true}
+    actions:
+      - {id: finish, title: Завершено}
+      - {id: agree, title: Согласовано}
+      - {id: postpone_review, title: Отложить}
+      - {id: correct, title: Коррекция}
+      - {id: resume_review, title: Продолжить рассмотрение}
+      - {id: execute, title: Выполнять}
+      - {id: return_to_review, title: Вернуть на согласование}
+      - {id: postpone_decision, title: Отложить рассмотрение}
+      - {id: reconsider, title: Рассмотреть повторно}
+      - {id: postpone_execution, title: Отложить выполнение}
+    predicates:
+      - {id: amount_valid, kind: param, path: total_amount, operator: satisfies_constraints}
+      - {id: items_filled, kind: param, path: items, operator: filled}
+      - {id: item_quantities_valid, kind: param, path: items.quantity, operator: satisfies_constraints, aggregate: all}
+      - {id: standard, kind: param, path: priority, operator: '=', value: standard}
+      - {id: express, kind: param, path: priority, operator: '=', value: express}
+      - {id: on_hold, kind: param, path: status, operator: '=', value: on_hold}
+    transitions:
+      - {from: registration, action: finish, to: composition}
+      - from: composition
+        action: agree
+        to: price
+        condition:
+          - - {predicate: amount_valid}
+            - {predicate: items_filled}
+            - {predicate: item_quantities_valid}
+            - {predicate: standard}
+            - {predicate: on_hold, negated: true}
+          - - {predicate: amount_valid}
+            - {predicate: items_filled}
+            - {predicate: item_quantities_valid}
+            - {predicate: express}
+            - {predicate: on_hold, negated: true}
+      - {from: composition, action: postpone_review, to: review_postponed}
+      - {from: price, action: agree, to: delivery}
+      - {from: price, action: correct, to: composition}
+      - {from: price, action: postpone_review, to: review_postponed}
+      - {from: delivery, action: agree, to: payment}
+      - {from: delivery, action: correct, to: composition}
+      - {from: delivery, action: postpone_review, to: review_postponed}
+      - {from: payment, action: agree, to: decision}
+      - {from: payment, action: correct, to: composition}
+      - {from: payment, action: postpone_review, to: review_postponed}
+      - {from: review_postponed, action: resume_review, to: composition}
+      - {from: decision, action: execute, to: execution}
+      - {from: decision, action: return_to_review, to: composition}
+      - {from: decision, action: postpone_decision, to: execution_postponed}
+      - {from: execution_postponed, action: reconsider, to: decision}
+      - {from: execution, action: postpone_execution, to: execution_postponed}
+      - {from: execution, action: finish, to: done}
