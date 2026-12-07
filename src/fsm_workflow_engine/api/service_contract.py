@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +61,14 @@ class WorkflowWebService:
         entry = self._session.start_process(user_id, object_id)
         return entry.to_dict()
 
-    def act(self, user_id: str, object_id: str, action_id: str) -> dict[str, Any]:
-        entry = self._session.run_action(user_id, object_id, action_id)
+    def act(
+        self, user_id: str, object_id: str, action_id: str, *, metadata: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        entry = self._session.run_action(user_id, object_id, action_id, metadata=metadata)
         return entry.to_dict()
+
+    def update_parameter(self, user_id: str, object_id: str, parameter_id: str, value: object) -> dict[str, Any]:
+        return self._session.update_parameter(user_id, object_id, parameter_id, value).to_dict()
 
     def reset(self) -> dict[str, Any]:
         self._session.reset()

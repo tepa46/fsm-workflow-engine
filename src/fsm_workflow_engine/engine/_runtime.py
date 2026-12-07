@@ -1,11 +1,12 @@
 """Исполнение переходов и хранение экземпляров процессов."""
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import replace
-from functools import partial
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from functools import cache, partial
 from types import MappingProxyType
 
-from ..domain.objects import CustomValue, ObjectId
+from ..domain.objects import DECIMAL, CustomValue, GroundType, GroundValue, ListValue, ObjectId, Value
 from ..domain.processes import ProcessEvent, ProcessInstance, ProcessTemplate, Transition, User
 from ..evaluation import ConditionEvaluator
 from .results import (
@@ -16,12 +17,21 @@ from .results import (
     ListActionsResult,
     OperationKind,
     OperationResult,
+    ParameterChange,
     RejectedResult,
 )
 
 
 class _OperationRejected(Exception):
     """Корректная команда, которую нельзя выполнить в текущем состоянии."""
+
+
+@dataclass(frozen=True)
+class _PreparedOperation:
+    instance: ProcessInstance | None
+    events: tuple[ProcessEvent, ...] = ()
+    objects: dict[ObjectId, CustomValue] | None = None
+    parameter_change: ParameterChange | None = None
 
 
 class ProcessEngine:
@@ -43,6 +53,10 @@ class ProcessEngine:
     def instances(self) -> Mapping[ObjectId, ProcessInstance]:
         return MappingProxyType(self._instances)
 
+    @property
+    def objects(self) -> Mapping[ObjectId, CustomValue]:
+        return MappingProxyType(self._objects)
+
     def start(self, *, user_id: str, object_id: ObjectId) -> OperationResult:
         return self._execute(
             operation="start",
@@ -58,6 +72,17 @@ class ProcessEngine:
             object_id=object_id,
             action_id=action_id,
             prepare=partial(self._act, user_id, object_id, action_id=action_id),
+        )
+
+    def update_parameter(
+        self, *, user_id: str, object_id: ObjectId, parameter_id: str, value: object,
+    ) -> OperationResult:
+        return self._execute(
+            operation="update_parameter",
+            user_id=user_id,
+            object_id=object_id,
+            parameter_id=parameter_id if isinstance(parameter_id, str) else None,
+            prepare=partial(self._update_parameter, user_id, object_id, parameter_id=parameter_id, value=value),
         )
 
     def deliver(self, event: ProcessEvent) -> OperationResult:
@@ -103,15 +128,16 @@ class ProcessEngine:
         operation: OperationKind,
         user_id: str | None,
         object_id: ObjectId,
-        prepare: Callable[[ProcessInstance | None], tuple[ProcessInstance, tuple[ProcessEvent, ...]]],
+        prepare: Callable[[ProcessInstance | None], _PreparedOperation],
         action_id: str | None = None,
+        parameter_id: str | None = None,
     ) -> OperationResult:
         instance = self._instances.get(object_id) if isinstance(object_id, str) else None
         state_before = instance.state.id if instance is not None else None
         failure: type[RejectedResult] | type[ErrorResult]
 
         try:
-            next_instance, events = prepare(instance)
+            prepared = prepare(instance)
         except _OperationRejected as error:
             failure = RejectedResult
             reason = str(error)
@@ -119,15 +145,24 @@ class ProcessEngine:
             failure = ErrorResult
             reason = str(error) or type(error).__name__
         else:
-            self._instances[object_id] = next_instance
+            if prepared.objects is not None:
+                self._objects = prepared.objects
+                for oid, running in self._instances.items():
+                    obj = self._objects[oid]
+                    if obj is not running.obj:
+                        self._instances[oid] = replace(running, obj=obj)
+            elif prepared.instance is not None:
+                self._instances[object_id] = prepared.instance
             return AcceptedResult(
                 operation=operation,
                 user_id=user_id,
                 object_id=object_id,
                 state_before=state_before,
-                state_after=next_instance.state.id,
+                state_after=prepared.instance.state.id if prepared.instance is not None else None,
                 action_id=action_id,
-                events=events,
+                parameter_id=parameter_id,
+                events=prepared.events,
+                parameter_change=prepared.parameter_change,
             )
 
         return failure(
@@ -138,6 +173,7 @@ class ProcessEngine:
             state_after=state_before,
             reason=reason,
             action_id=action_id,
+            parameter_id=parameter_id,
         )
 
     def _start(
@@ -145,7 +181,7 @@ class ProcessEngine:
         user_id: str,
         object_id: ObjectId,
         instance: ProcessInstance | None,
-    ) -> tuple[ProcessInstance, tuple[ProcessEvent, ...]]:
+    ) -> _PreparedOperation:
         user, obj = self._resolve_command_targets(user_id, object_id)
 
         if instance is not None:
@@ -157,7 +193,7 @@ class ProcessEngine:
 
         self._require_role(user, template.create_roles)
 
-        return ProcessInstance(obj, template, template.initial_state), ()
+        return _PreparedOperation(ProcessInstance(obj, template, template.initial_state))
 
     def _act(
         self,
@@ -166,7 +202,7 @@ class ProcessEngine:
         instance: ProcessInstance | None,
         *,
         action_id: str,
-    ) -> tuple[ProcessInstance, tuple[ProcessEvent, ...]]:
+    ) -> _PreparedOperation:
         user, _ = self._resolve_command_targets(user_id, object_id)
 
         if not isinstance(action_id, str) or not action_id:
@@ -186,9 +222,70 @@ class ProcessEngine:
         )
         return self._apply_transition(instance, transition, action_id)
 
+    def _update_parameter(
+        self,
+        user_id: str,
+        object_id: ObjectId,
+        instance: ProcessInstance | None,
+        *,
+        parameter_id: str,
+        value: object,
+    ) -> _PreparedOperation:
+        user, obj = self._resolve_command_targets(user_id, object_id)
+        if instance is not None:
+            self._require_action_access(user, instance)
+        elif (template := self._templates.get(obj.type.id)) is not None:
+            self._require_role(user, template.create_roles)
+
+        if not isinstance(parameter_id, str) or not parameter_id:
+            raise ValueError("Команда требует идентификатор параметра")
+        parameter = obj.type.parameters.get(parameter_id)
+        if parameter is None:
+            raise ValueError(f"Неизвестный параметр {obj.type.id}.{parameter_id}")
+        if not isinstance(parameter.type, GroundType):
+            raise ValueError(f"Команда обновляет только скалярные параметры: {parameter_id!r}")
+
+        if parameter.type == DECIMAL and isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+            value = Decimal(str(value))
+            if not value.is_finite():
+                raise ValueError(f"Бесконечность и NaN недопустимы для {parameter_id!r}")
+        new_value = GroundValue(value, ground_type=parameter.type)
+        previous = obj.value.get(parameter_id)
+        # A valid reading may be out of tolerance. Transition guards decide what it permits.
+        updated = obj.with_values({parameter_id: new_value})
+        return _PreparedOperation(
+            instance,
+            objects=self._objects_with_update(updated),
+            parameter_change=ParameterChange(previous if isinstance(previous, GroundValue) else None, new_value),
+        )
+
+    def _objects_with_update(self, updated: CustomValue) -> dict[ObjectId, CustomValue]:
+        # Conditions traverse object values, not just IDs. Refresh the immutable reference graph.
+        def rewrite(value: Value) -> Value:
+            if isinstance(value, CustomValue):
+                return refresh(value)
+            if isinstance(value, ListValue):
+                items = tuple(rewrite(item) for item in value.value)
+                if any(new is not old for new, old in zip(items, value.value)):
+                    return ListValue(items, element_type=value.type.element_type)
+            return value
+
+        @cache
+        def refresh(obj: CustomValue) -> CustomValue:
+            if obj.id == updated.id:
+                return updated
+            changes = {}
+            for name, old in obj.value.items():
+                new = rewrite(old)
+                if new is not old:
+                    changes[name] = new
+            return obj.with_values(changes) if changes else obj
+
+        return {oid: refresh(obj) for oid, obj in self._objects.items()}
+
     def _receive(
         self, event: ProcessEvent, instance: ProcessInstance | None,
-    ) -> tuple[ProcessInstance, tuple[ProcessEvent, ...]]:
+    ) -> _PreparedOperation:
         if instance is None:
             raise _OperationRejected("Процесс получателя ещё не запущен")
         if instance.state.is_final:
@@ -220,9 +317,9 @@ class ProcessEngine:
 
     def _apply_transition(
         self, instance: ProcessInstance, transition: Transition, last_action: str | None,
-    ) -> tuple[ProcessInstance, tuple[ProcessEvent, ...]]:
+    ) -> _PreparedOperation:
         events = self._outgoing_events(instance.obj, transition)
-        return replace(instance, state=transition.to_state, last_action=last_action), events
+        return _PreparedOperation(replace(instance, state=transition.to_state, last_action=last_action), events)
 
     @staticmethod
     def _outgoing_events(obj: CustomValue, transition: Transition) -> tuple[ProcessEvent, ...]:

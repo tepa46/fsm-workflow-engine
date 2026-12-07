@@ -23,10 +23,17 @@ class LogEntry:
     caused_by: str | None = None
     source_object: str | None = None
     event_name: str | None = None
+    parameter_changes: Mapping[str, Mapping[str, object]] | None = None
+    metadata: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.command is not None:
             object.__setattr__(self, "command", MappingProxyType(dict(self.command)))
+        if self.parameter_changes is not None:
+            changes = {key: MappingProxyType(dict(value)) for key, value in self.parameter_changes.items()}
+            object.__setattr__(self, "parameter_changes", MappingProxyType(changes))
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -42,6 +49,13 @@ class LogEntry:
         }
         if self.entry_type == "event":
             data.update(event_name=self.event_name, source_object=self.source_object, caused_by=self.caused_by)
+        if self.parameter_changes is not None:
+            data["parameter_changes"] = {
+                key: {side: str(value) if isinstance(value, Decimal) else value for side, value in change.items()}
+                for key, change in self.parameter_changes.items()
+            }
+        if self.metadata is not None:
+            data["metadata"] = dict(self.metadata)
         return data
 
 
@@ -71,7 +85,12 @@ class JsonLinesLog:
         self.path = Path(path)
 
     def record(self, entry: LogEntry) -> None:
-        data = {field.name: getattr(entry, field.name) for field in fields(entry)}
+        data = {
+            field.name: value
+            for field in fields(entry)
+            if (value := getattr(entry, field.name)) is not None
+            or field.name not in {"parameter_changes", "metadata"}
+        }
         line = json.dumps(data, ensure_ascii=False, default=_json_value)
         with self.path.open("a", encoding="utf-8") as file:
             file.write(line + "\n")
