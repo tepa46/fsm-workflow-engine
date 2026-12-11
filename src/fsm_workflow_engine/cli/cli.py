@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from decimal import Decimal
 from pathlib import Path
 import sys
 
@@ -38,6 +39,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("user_id", help="ID пользователя")
     p_act.add_argument("object_id", help="ID объекта")
     p_act.add_argument("action_id", help="ID действия")
+    p_act.add_argument("--metadata", help="JSON-объект со строковыми значениями для журнала")
+
+    p_update = sub.add_parser("update", help="Обновить скалярный параметр в текущей сессии")
+    p_update.add_argument("user_id", help="ID пользователя")
+    p_update.add_argument("object_id", help="ID объекта")
+    p_update.add_argument("parameter_id", help="ID параметра")
+    p_update.add_argument("value", help="Новое значение в формате JSON, включая кавычки для строк")
 
     p_run = sub.add_parser(
         "run",
@@ -51,7 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "steps",
         nargs="+",
-        help="Шаги: start:<user>:<obj>, act:<user>:<obj>:<action>, reset, reload, snapshot",
+        help=(
+            "Шаги: start:<user>:<obj>, act:<user>:<obj>:<action>, "
+            "act-meta:<user>:<obj>:<action>:<json>, update:<user>:<obj>:<param>:<json>, reset, reload, snapshot"
+        ),
     )
 
     sub.add_parser("reset", help="Сбросить сессию")
@@ -79,7 +90,26 @@ def _execute_step(svc: WorkflowWebService, step: str, default_config: str) -> ob
             _, user_id, object_id, action_id = parts
             return svc.act(user_id, object_id, action_id)
 
+    if step.startswith("act-meta:"):
+        parts = step.split(":", 4)
+        if len(parts) == 5 and all(parts[1:]):
+            _, user_id, object_id, action_id, raw_metadata = parts
+            return svc.act(user_id, object_id, action_id, metadata=_parse_metadata(raw_metadata))
+
+    if step.startswith("update:"):
+        parts = step.split(":", 4)
+        if len(parts) == 5 and all(parts[1:]):
+            _, user_id, object_id, parameter_id, raw_value = parts
+            return svc.update_parameter(user_id, object_id, parameter_id, json.loads(raw_value, parse_float=Decimal))
+
     raise ValueError(f"Некорректный шаг: {step!r}")
+
+
+def _parse_metadata(raw: str) -> dict[str, str]:
+    metadata = json.loads(raw)
+    if not isinstance(metadata, dict) or not all(isinstance(value, str) for value in metadata.values()):
+        raise ValueError("Метаданные команды должны быть JSON-объектом со строковыми значениями")
+    return metadata
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -98,7 +128,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "start":
             out = svc.start(args.user_id, args.object_id)
         elif args.command == "act":
-            out = svc.act(args.user_id, args.object_id, args.action_id)
+            metadata = _parse_metadata(args.metadata) if args.metadata is not None else None
+            out = svc.act(args.user_id, args.object_id, args.action_id, metadata=metadata)
+        elif args.command == "update":
+            out = svc.update_parameter(
+                args.user_id, args.object_id, args.parameter_id, json.loads(args.value, parse_float=Decimal),
+            )
         elif args.command == "run":
             results = [_execute_step(svc, step, args.config) for step in args.steps]
             out = {

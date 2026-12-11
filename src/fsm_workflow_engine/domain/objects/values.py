@@ -93,6 +93,13 @@ class CustomValue(Value):
         object.__setattr__(self, "value", MappingProxyType(resolved_values))
         object.__setattr__(self, "links", frozen_links)
 
+    def with_values(self, updates: Mapping[str, Value]) -> CustomValue:
+        # A missing value may have explicitly overridden a schema default with null.
+        values: dict[str, Value | None] = dict.fromkeys(self.type.parameters)
+        values.update(self.value)
+        values.update(updates)
+        return CustomValue(self.id, self.type, values=values, links=self.links)
+
     def validate_payload(self, raw: object) -> None:
         if not isinstance(raw, Mapping):
             raise TypeError(f"Ожидалось отображение параметров для {self.type.id!r}")

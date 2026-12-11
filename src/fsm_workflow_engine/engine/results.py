@@ -4,11 +4,11 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
-from ..domain.objects import ObjectId
+from ..domain.objects import CustomValue, GroundValue, ObjectId
 from ..domain.processes import Action, ProcessEvent, ProcessInstance
 
 
-OperationKind = Literal["start", "action", "event"]
+OperationKind = Literal["start", "action", "event", "update_parameter"]
 OperationStatus = Literal["accepted", "rejected", "error"]
 
 
@@ -55,6 +55,20 @@ class ListInstancesResult(Result):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ListObjectsResult(Result):
+    objects: Mapping[ObjectId, CustomValue]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "objects", MappingProxyType(dict(self.objects)))
+
+
+@dataclass(frozen=True)
+class ParameterChange:
+    before: GroundValue | None
+    after: GroundValue
+
+
+@dataclass(frozen=True, kw_only=True)
 class OperationResult(Result):
     operation: OperationKind
     user_id: str | None
@@ -63,6 +77,7 @@ class OperationResult(Result):
     state_after: str | None
     reason: str | None
     action_id: str | None = None
+    parameter_id: str | None = None
 
     @property
     @abstractmethod
@@ -74,6 +89,7 @@ class AcceptedResult(OperationResult):
     status: Literal["accepted"] = field(init=False, default="accepted")
     reason: None = field(init=False, default=None)
     events: tuple[ProcessEvent, ...] = ()
+    parameter_change: ParameterChange | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

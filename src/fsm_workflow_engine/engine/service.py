@@ -9,7 +9,7 @@ from ..domain.objects import CustomValue, ObjectId
 from ..domain.processes import ProcessTemplate, User
 from ..evaluation import ConditionEvaluator
 from ._runtime import ProcessEngine
-from .commands import OperationCommand, QueryCommand, _DeliverEventCommand
+from .commands import OperationCommand, QueryCommand, RunActionCommand, _DeliverEventCommand
 from .results import AcceptedResult, OperationResult, Result
 
 T = TypeVar("T", bound=Result)
@@ -43,7 +43,7 @@ class ProcessService:
                 raise TypeError("Ожидается пользовательская команда или запрос")
 
             result = command.execute(self._engine)
-            entry = self._record_command_result(result)
+            entry = self._record_command_result(result, command.metadata if isinstance(command, RunActionCommand) else None)
             if not isinstance(result, AcceptedResult):
                 return entry
 
@@ -70,11 +70,19 @@ class ProcessService:
 
             return entry
 
-    def _record_command_result(self, result: OperationResult) -> LogEntry:
+    def _record_command_result(self, result: OperationResult, metadata: Mapping[str, str] | None) -> LogEntry:
         payload = {"type": result.operation, "user": result.user_id, "object": result.object_id}
 
         if result.action_id is not None:
             payload["action"] = result.action_id
+        changes = None
+        if result.parameter_id is not None:
+            payload["parameter"] = result.parameter_id
+            if isinstance(result, AcceptedResult) and (change := result.parameter_change) is not None:
+                changes = {result.parameter_id: {
+                    "before": change.before.value if change.before is not None else None,
+                    "after": change.after.value,
+                }}
 
         entry = LogEntry(
             id=uuid4().hex,
@@ -86,6 +94,8 @@ class ProcessService:
             state_before=result.state_before,
             state_after=result.state_after,
             reason=result.reason,
+            parameter_changes=changes,
+            metadata=metadata,
         )
 
         self._logger.record(entry)

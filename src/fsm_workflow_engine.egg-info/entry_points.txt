@@ -1,0 +1,3 @@
+[console_scripts]
+fsm-workflow = fsm_workflow_engine.cli:main
+fsm-workflow-tui = fsm_workflow_engine.ui:main

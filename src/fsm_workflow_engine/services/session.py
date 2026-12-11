@@ -15,9 +15,11 @@ from ..engine import (
     CanStartCommand,
     ListActionsCommand,
     ListInstancesCommand,
+    ListObjectsCommand,
     ProcessService,
     RunActionCommand,
     StartProcessCommand,
+    UpdateParameterCommand,
 )
 from ..evaluation import ConditionEvaluator
 from ..parser import ConfigParseError, load_config, load_config_yaml
@@ -84,7 +86,7 @@ class WorkflowSession:
     @property
     def objects(self) -> Mapping[ObjectId, CustomValue]:
         with self._lock:
-            return self._config.objects
+            return self._process_service.execute(ListObjectsCommand()).objects
 
     @property
     def instances(self) -> Mapping[ObjectId, ProcessInstance]:
@@ -114,7 +116,7 @@ class WorkflowSession:
             )
 
     def reset(self) -> None:
-        """Сбрасывает все запущенные экземпляры процессов и журнал в памяти."""
+        """Восстанавливает объекты из конфигурации и сбрасывает процессы и журнал в памяти."""
         with self._lock:
             self.apply_config(self._config)
 
@@ -134,10 +136,24 @@ class WorkflowSession:
                 StartProcessCommand(user_id=user_id, object_id=ObjectId(str(object_id))),
             )
 
-    def run_action(self, user_id: str, object_id: str | ObjectId, action_id: str) -> LogEntry:
+    def run_action(
+        self, user_id: str, object_id: str | ObjectId, action_id: str, *, metadata: Mapping[str, str] | None = None,
+    ) -> LogEntry:
         with self._lock:
             return self._process_service.execute(
-                RunActionCommand(user_id=user_id, object_id=ObjectId(str(object_id)), action_id=action_id),
+                RunActionCommand(
+                    user_id=user_id, object_id=ObjectId(str(object_id)), action_id=action_id, metadata=metadata,
+                ),
+            )
+
+    def update_parameter(
+        self, user_id: str, object_id: str | ObjectId, parameter_id: str, value: object,
+    ) -> LogEntry:
+        with self._lock:
+            return self._process_service.execute(
+                UpdateParameterCommand(
+                    user_id=user_id, object_id=ObjectId(str(object_id)), parameter_id=parameter_id, value=value,
+                ),
             )
 
     def can_start(self, user_id: str, object_id: str | ObjectId) -> tuple[bool, str | None]:
@@ -156,10 +172,12 @@ class WorkflowSession:
 
     def describe_object(self, object_id: str | ObjectId) -> ObjectSummary:
         with self._lock:
-            return self._describe_object(ObjectId(str(object_id)), self.instances)
+            return self._describe_object(ObjectId(str(object_id)), self.instances, self.objects)
 
-    def _describe_object(self, oid: ObjectId, instances: Mapping[ObjectId, ProcessInstance]) -> ObjectSummary:
-        obj = self._config.objects.get(oid)
+    def _describe_object(
+        self, oid: ObjectId, instances: Mapping[ObjectId, ProcessInstance], objects: Mapping[ObjectId, CustomValue],
+    ) -> ObjectSummary:
+        obj = objects.get(oid)
         if obj is None:
             raise KeyError(f"Неизвестный объект {oid!r}")
         tpl = self._config.templates.get(obj.type.id)
@@ -191,7 +209,8 @@ class WorkflowSession:
         """Сериализуемый снимок состояния сессии для TUI и будущего Web API."""
         with self._lock:
             instances = self.instances
-            summaries = (self._describe_object(oid, instances) for oid in self._config.objects)
+            objects = self.objects
+            summaries = (self._describe_object(oid, instances, objects) for oid in objects)
 
             return {
                 "users": [

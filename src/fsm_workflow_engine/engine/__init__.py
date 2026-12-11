@@ -4,10 +4,12 @@ from .commands import (
     CanStartCommand,
     ListActionsCommand,
     ListInstancesCommand,
+    ListObjectsCommand,
     RunActionCommand,
     StartProcessCommand,
+    UpdateParameterCommand,
 )
-from .results import ActionPreview, CanStartResult, ListActionsResult, ListInstancesResult, Result
+from .results import ActionPreview, CanStartResult, ListActionsResult, ListInstancesResult, ListObjectsResult, Result
 from .service import ProcessService
 
 __all__ = [
@@ -18,8 +20,11 @@ __all__ = [
     "ListActionsResult",
     "ListInstancesCommand",
     "ListInstancesResult",
+    "ListObjectsCommand",
+    "ListObjectsResult",
     "ProcessService",
     "Result",
     "RunActionCommand",
     "StartProcessCommand",
+    "UpdateParameterCommand",
 ]
