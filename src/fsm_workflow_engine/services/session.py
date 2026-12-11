@@ -148,11 +148,13 @@ class WorkflowSession:
 
     def update_parameter(
         self, user_id: str, object_id: str | ObjectId, parameter_id: str, value: object,
+        *, metadata: Mapping[str, str] | None = None,
     ) -> LogEntry:
         with self._lock:
             return self._process_service.execute(
                 UpdateParameterCommand(
                     user_id=user_id, object_id=ObjectId(str(object_id)), parameter_id=parameter_id, value=value,
+                    metadata=metadata,
                 ),
             )
 

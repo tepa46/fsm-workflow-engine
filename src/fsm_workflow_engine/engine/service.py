@@ -9,7 +9,7 @@ from ..domain.objects import CustomValue, ObjectId
 from ..domain.processes import ProcessTemplate, User
 from ..evaluation import ConditionEvaluator
 from ._runtime import ProcessEngine
-from .commands import OperationCommand, QueryCommand, RunActionCommand, _DeliverEventCommand
+from .commands import OperationCommand, QueryCommand, _DeliverEventCommand
 from .results import AcceptedResult, OperationResult, Result
 
 T = TypeVar("T", bound=Result)
@@ -43,7 +43,7 @@ class ProcessService:
                 raise TypeError("Ожидается пользовательская команда или запрос")
 
             result = command.execute(self._engine)
-            entry = self._record_command_result(result, command.metadata if isinstance(command, RunActionCommand) else None)
+            entry = self._record_command_result(result, command.metadata)
             if not isinstance(result, AcceptedResult):
                 return entry
 

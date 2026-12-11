@@ -435,7 +435,7 @@ def test_tui_32_changes_same_sensor_and_accepts_device_with_audit(tmp_path):
         session = WorkflowSession.from_yaml(CONFIGS / "medtech_ivl_tor.yaml")
         app = WorkflowTeaApp(session, audit_log_path=audit_path)
         async with app.run_test(size=(80, 24)) as pilot:
-            for oid in ("ivl-4087", "dk-18-bad", "bp-09"):
+            for oid in ("ivl-4087", "dk-18-bad", "bp-08"):
                 await select(app, pilot, oid)
                 await pilot.press("s")
                 await pilot.pause()
@@ -454,7 +454,7 @@ def test_tui_32_changes_same_sensor_and_accepts_device_with_audit(tmp_path):
             await pilot.pause()
             assert session.describe_object("ivl-4087").state_id == "maintenance"
 
-            await select(app, pilot, "bp-09")
+            await select(app, pilot, "bp-08")
             await click_action(app, pilot, "test_ok")
             await select(app, pilot, "dk-18-bad")
             assert button_for(app, "calibrate").disabled

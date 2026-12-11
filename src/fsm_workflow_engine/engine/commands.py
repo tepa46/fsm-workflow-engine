@@ -22,8 +22,18 @@ class Command(ABC, Generic[T]):
     def execute(self, receiver: ProcessEngine) -> T: ...
 
 
+@dataclass(frozen=True, kw_only=True)
 class OperationCommand(Command[OperationResult]):
-    pass
+    metadata: Mapping[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.metadata is None:
+            return
+        if not isinstance(self.metadata, Mapping) or any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in self.metadata.items()
+        ):
+            raise ValueError("Метаданные команды должны быть отображением строк в строки")
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
 
 class QueryCommand(Command[T]):
@@ -44,16 +54,6 @@ class RunActionCommand(OperationCommand):
     user_id: str
     object_id: ObjectId
     action_id: str
-    metadata: Mapping[str, str] | None = None
-
-    def __post_init__(self) -> None:
-        if self.metadata is None:
-            return
-        if not isinstance(self.metadata, Mapping) or any(
-            not isinstance(key, str) or not isinstance(value, str) for key, value in self.metadata.items()
-        ):
-            raise ValueError("Метаданные команды должны быть отображением строк в строки")
-        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
     def execute(self, receiver: ProcessEngine) -> OperationResult:
         return receiver.act(user_id=self.user_id, object_id=self.object_id, action_id=self.action_id)

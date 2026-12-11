@@ -2,14 +2,23 @@ roles:
   - id: service_engineer
     title: Инженер по медицинскому оборудованию
   - id: clinic_chief
-    title: Представитель медорганизации (зав. отделением)
+    title: Представитель медорганизации
 
 users:
-  - id: sokolov
-    name: Соколов Д.В.
+  - id: gromov
+    name: Инженер по медтехнике Громов Д. А.
     roles: [service_engineer]
-  - id: morozova
-    name: Морозова Е.А.
+  - id: lebedeva
+    name: Зав. ОРИТ № 1 Лебедева М. С.
+    roles: [clinic_chief]
+  - id: titov
+    name: Сервисный инженер Титов Р. О.
+    roles: [service_engineer]
+  - id: karpov
+    name: Ст. фельдшер СМП Карпов В. Н.
+    roles: [clinic_chief]
+  - id: sokolova
+    name: Зав. ОРИТ № 2 Соколова Н. П.
     roles: [clinic_chief]
 
 classes:
@@ -47,6 +56,12 @@ classes:
       - id: model
         title: Модель аппарата
         type: string
+      - id: manufacturer
+        title: Изготовитель
+        type: string
+      - id: manufacture_year
+        title: Год выпуска
+        type: integer
       - id: serial_number
         title: Заводской номер
         type: string
@@ -102,8 +117,10 @@ objects:
     class: stationary_ventilator
     values:
       model: Авента-М
-      serial_number: "4012"
-      location: ОРИТ № 1
+      manufacturer: АО «УПЗ»
+      manufacture_year: 2022
+      serial_number: ИВЛ-4012
+      location: ОРИТ № 1, палата 3
       volume_deviation_pct: 4.2
       oxygen_sensors: [dk-11]
       batteries: [bp-04]
@@ -115,47 +132,47 @@ objects:
     class: oxygen_sensor
     values: {sensor_code: ДК-25, error_pct: 1.5}
     links: {owner: [ivl-5108]}
-  - id: bp-19-bad
+  - id: bp-19
     class: battery_unit
     values: {battery_code: БП-19, capacity_pct: 58.0}
-    links: {owner: [ivl-5108]}
-  - id: bp-19-new
-    class: battery_unit
-    values: {battery_code: БП-19 (новый), capacity_pct: 96.0}
     links: {owner: [ivl-5108]}
   - id: ivl-5108
     class: portable_ventilator
     values:
-      model: Мобивент-Т
-      serial_number: "5108"
-      location: Выездная бригада СМП
+      model: АИВЛ-Д
+      manufacturer: АО «ПО „УОМЗ“»
+      manufacture_year: 2023
+      serial_number: ИВЛ-5108
+      location: Бригада скорой помощи № 4
       volume_deviation_pct: 8.5
       oxygen_sensors: [dk-25]
-      batteries: [bp-19-bad]
+      batteries: [bp-19]
     links:
       sensors: [dk-25]
-      batteries: [bp-19-bad]
+      batteries: [bp-19]
 
   - id: dk-18-bad
     class: oxygen_sensor
     values: {sensor_code: ДК-18, error_pct: 6.4}
     links: {owner: [ivl-4087]}
-  - id: bp-09
+  - id: bp-08
     class: battery_unit
-    values: {battery_code: БП-09, capacity_pct: 89.0}
+    values: {battery_code: БП-08, capacity_pct: 89.0}
     links: {owner: [ivl-4087]}
   - id: ivl-4087
     class: stationary_ventilator
     values:
       model: Авента-М
-      serial_number: "4087"
-      location: ОРИТ № 2
+      manufacturer: АО «УПЗ»
+      manufacture_year: 2023
+      serial_number: ИВЛ-4087
+      location: ОРИТ № 2, палата 1
       volume_deviation_pct: 5.1
       oxygen_sensors: [dk-18-bad]
-      batteries: [bp-09]
+      batteries: [bp-08]
     links:
       sensors: [dk-18-bad]
-      batteries: [bp-09]
+      batteries: [bp-08]
 
 processes:
   - id: sensor_lifecycle
@@ -200,6 +217,10 @@ processes:
         source_link: owner
         to: calibration
       - from: serviceable
+        on_event: recalibrate
+        source_link: owner
+        to: calibration
+      - from: calibration
         on_event: recalibrate
         source_link: owner
         to: calibration
@@ -251,6 +272,10 @@ processes:
         source_link: owner
         to: service
       - from: serviceable
+        on_event: recalibrate
+        source_link: owner
+        to: service
+      - from: service
         on_event: recalibrate
         source_link: owner
         to: service
